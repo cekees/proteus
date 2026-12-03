@@ -128,7 +128,7 @@ def software():
             "proteus": proteus.__version__, "proteus_git": commit(proteus),
             "sympy": sympy.__version__, "numpy": numpy.__version__,
             "python": platform.python_version(), "platform": platform.platform(),
-            "threads": {v: os.environ[v] for v in THREADS}, "ranks": _ranks()}
+            "threads": {v: os.environ.get(v) for v in THREADS}, "ranks": _ranks()}
 
 
 def _ranks():

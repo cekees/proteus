@@ -1367,3 +1367,15 @@ def test_run_archive_options_reach_the_archive(tmp_path):
               cwd=tmp_path)
     assert ran.returncode != 0
     assert "document='per-rank' needs driver='per-rank'" in ran.stderr
+
+
+def test_the_software_record_survives_thread_variables_that_were_removed(monkeypatch):
+    """ymfrun pins the thread variables when it is first imported. A test (or a caller) that imports it while
+    monkeypatch has set them leaves them unset once it ends, and the module stays imported; the record then says
+    None for a variable that is not set, rather than raising KeyError."""
+    from proteus.cli import ymfrun
+    for variable in ymfrun.THREADS:
+        monkeypatch.delenv(variable, raising=False)
+    assert ymfrun.software()["threads"] == {variable: None for variable in ymfrun.THREADS}
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    assert ymfrun.software()["threads"]["OMP_NUM_THREADS"] == "2"
