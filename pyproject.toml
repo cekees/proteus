@@ -15,6 +15,7 @@ dependencies = ["numpy"]
 [tool.scikit-build]
 cmake.source-dir = "experimental/adrh"
 cmake.build-type = "Release"
+build-dir = "build/{wheel_tag}"
 # the install tree's python component only: the modules (headers, the exported package and bench_kokkos stay out of the wheel)
 install.components = ["python"]
 wheel.packages = []
