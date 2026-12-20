@@ -20,7 +20,7 @@ build-dir = "build/{wheel_tag}"
 install.components = ["python"]
 wheel.packages = []
 wheel.license-files = ["LICENSE.md"]
-sdist.include = ["experimental/adrh/*.cpp", "experimental/adrh/*.h", "experimental/adrh/CMakeLists.txt", "experimental/adrh/cmake", "proteus/Quadrature.py", "LICENSE.md"]
+sdist.include = ["experimental/adrh/*.cpp", "experimental/adrh/*.h", "experimental/adrh/CMakeLists.txt", "experimental/adrh/cmake", "proteus/Quadrature.py", "proteus/equivalent_polynomials*.h", "LICENSE.md"]
 sdist.exclude = ["*"]
 
 [tool.scikit-build.cmake.define]
