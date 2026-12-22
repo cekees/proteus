@@ -1101,3 +1101,27 @@ call times side by side). `refuse=key:value refuse_every=N` makes the engine ref
 inside a run; `porosity=a,b` and `noslip=1` (3D) cover the porous and the all-weak-Dirichlet paths. `engine_rans2p_test.py`
 (no proteus build needed: the fixtures) checks residual and Jacobian against proteus's recorded call (2D 6.8e-16, 3D 2.7e-16 of the
 largest entry), the 3D lag states, and every refusal.
+
+## RANS2P speed: one C++ call, no derivative in the residual, a constant-aware dual (`rans2p_engine.h`, `rans2p_vms.h`; engine-2 row B1, 2026-12)
+
+`engine_rans2p.py` now answers each call with `adrh.rans2p_engine(functor, nd, jacobian, d)`: the gather of nodes, dofs and per-point
+fields, the element and exterior-face kernels and the scatter into `globalResidual` / `globalJacobian` through proteus's CSR maps in one
+loop (`rans2p_engine.h`), where the numpy layer (still there with `ENGINE_RANS2P=numpy`, the reference of the tests) built whole-mesh
+temporaries and scattered with `np.add.at`. The kernels are `vms.h`'s ASGS element and `vms_faces.h`'s face rearranged (`rans2p_vms.h`):
+- the residual call runs over `double`: no derivative is formed (the old path paid for the Jacobian in every residual call);
+- each row's integrand is collected as the coefficients of the test function and of its gradient, so the dual arithmetic is done once
+  per row and point, not per (row, test function); the gradient part is summed over the points first on affine P1; the diffusion loops
+  visit the functor's stored entries only;
+- the Jacobian's dual (`SDual<N>`) knows when its derivative is identically zero: the many constants of a lagged state (the subgrid
+  operator, tau, the viscosity, every zero entry of `FlowTerms`) cost what a double costs, and a product with an exact zero is a constant;
+- the subgrid operator's slots are evaluated over a one-lane dual first: if none depends on the non-constant inputs (the flag follows
+  the expression, not the value) they are a table of numbers, else the full dual is used.
+Same terms in the same order of the physical factors; only the order of summation differs. `engine_rans2p_test.py` checks the one call
+against the numpy layer (every output, <= 3.8e-16 of the largest entry) besides proteus's recorded calls.
+
+Kernel-call time (residual + Jacobian of the flow model, slowest rank), separate `RANS2P_RUN=proteus` and `RANS2P_RUN=engine` runs on
+ceds-model, OMP_NUM_THREADS=1, pinned partition, 1-minute load 37-48: 2D he 0.05 T 0.5 1 rank 0.212 s against proteus 0.373 s (before:
+1.758 s); 8 ranks 0.064 against 0.167 (0.472); 3D he 0.4 T 0.5 1 rank 1.246 against 2.024 (16.26); 8 ranks 0.916 against 1.579 (12.88);
+3D he 0.2 T 0.2 1 rank 6.99 against 11.19; 8 ranks 5.12 against 8.42. The Jacobian alone is at or just below proteus's (3D he 0.2: 5.83 against
+6.80 s at 1 rank, 4.32 against 4.67 at 8); the residual is 3.7-8.7x below. Check mode, largest per-call difference relative to the
+run's largest entry: residual <= 7.2e-14, Jacobian <= 7.3e-16 (2D/3D, 1/4/8 ranks, porous 0.7..1.0, 3D noSlip).
