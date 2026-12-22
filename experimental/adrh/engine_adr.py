@@ -4,7 +4,7 @@ element kernel through the pybind module `adrh_adr` (adr_module.cpp, adr_engine.
 Contract (the same as engine_driver.make's, so that the engine switch can dispatch here once its owner adds the names):
 
   make(adrh_adr, name) -> (residual, jacobian)
-      name   'richards' (today); 'adr', 'tadr' refuse every call by name until their glue lands
+      name   'richards', 'adr' (the plain path); 'tadr' refuses every call by name until its glue lands
       residual(d), jacobian(d): d the kernel's argument set of ONE call (a mapping of its names to numpy arrays and scalars, as the
              recording ArgumentsDict keeps it); the Jacobian's d is the residual's merged with its own. They do what the C++ kernel does to
              its output arrays (OUTPUTS[name]); nothing is returned.
@@ -38,7 +38,7 @@ FAMILIES = {
                      others=('calculateResidual_entropy_viscosity', 'calculateMassMatrix', 'invert', 'FCTStep', 'ImplicitFCTStep',
                              'kth_FCT_step', 'calculateEdgeVelocity')),
     'adr': dict(module='proteus.kernels.ADR', base='cADR_base', methods=('calculateResidual', 'calculateJacobian'),
-                outputs=('globalResidual',), others=()),
+                outputs=('globalResidual', 'q_numDiff_u', 'cfl'), others=()),
     'tadr': dict(module='proteus.kernels.TADR', base='cTADR_base', methods=('calculateResidual', 'calculateJacobian'),
                  outputs=('globalResidual',),
                  others=('invert', 'FCTStep', 'calculateResidual_compatible', 'reconstructFlux_compatible', 'FCTStep_compatible')),
@@ -90,6 +90,18 @@ def richards_supported(d):
     return True, ''
 
 
+def adr_supported(d):
+    """(True, '') for the plain ADR call (adr_engine.h adrCall); else (False, the reason)."""
+    nS = d['mesh_l2g'].shape[1] - 1
+    for key, what in (('embeddedBoundary', 'embedded boundary (cut cells, Nitsche)'), ('immersedBoundary', 'immersed interface (IFEM)'),
+                      ('PG', 'Petrov-Galerkin IFEM test')):
+        if int(d.get(key, 0)) != 0:
+            return False, what + ': not on the engine yet'
+    if d['u_l2g'].shape[1] != nS + 1:
+        return False, 'not P1'
+    return True, ''
+
+
 def make(adrh, name):
     """(residual, jacobian) for the family `name`; see the module docstring."""
     if name not in FAMILIES:
@@ -101,6 +113,13 @@ def make(adrh, name):
         def jacobian(d):
             adrh.richards(d, True)
         residual.supported = jacobian.supported = richards_supported
+    elif name == 'adr':
+        def residual(d):
+            adrh.adr(d, False)
+
+        def jacobian(d):
+            adrh.adr(d, True)
+        residual.supported = jacobian.supported = adr_supported
     else:
         def residual(d):
             raise NotImplementedError(name)

@@ -450,5 +450,293 @@ void richardsCall(py::object d, bool jac)
   }
   if (!jac) seep[0] = seepage;
 }
+
+// ---- ADR (proteus.kernels.ADR, the plain path: no embedded or immersed boundary) -----------------------------------------------
+// Steady linear advection-diffusion-reaction with the coefficients proteus evaluated at the points: q_a (the sparse tensor of
+// sd_rowptr / sd_colind), q_v, q_r. The weak form is the engine's (f = v u, a, r, and the lagged shock-capturing viscosity
+// q_numDiff_u_last as an isotropic addition to a); the stabilization is ADR.h's: tau (useMetrics: the metric form, else the
+// element-diameter form with the diffusive time scale when sgeDiffusion), the SUPG term tau R(u) v.grad w with R(u) = v.grad u + r +
+// sgeDiffusion (-div(a grad u)), and the shock-capturing viscosity written to q_numDiff_u.
+template <int nS_>
+struct ADRPoint : DenseMasks
+{
+  static constexpr int nc = 1, nSpace = nS_;
+  static constexpr bool has_mass = false, has_hamiltonian = false;
+  double a[nS_][nS_], v[nS_], r;
+  ADRH_FN void evaluate(double, const double[3], const double u[1], const double[1][nS_], Terms<1, nS_> &T) const
+  {
+    T.r[0] = r;
+    T.dr[0][0] = 0.0;
+    T.phi[0] = u[0];
+    T.dphi[0][0] = 1.0;
+    for (int I = 0; I < nS_; ++I)
+    {
+      T.f[0][I] = v[I] * u[0];
+      T.df[0][0][I] = v[I];
+      for (int J = 0; J < nS_; ++J)
+      {
+        T.a[0][0][I][J] = a[I][J];
+        T.da[0][0][0][I][J] = 0.0;
+      }
+    }
+  }
+};
+
+template <int nS_>
+struct ADRSparse
+{
+  const long *rowptr, *colind;
+  int nnz;
+  // the dense tensor of one point's sparse entries, and its largest entry (ADR.h's max_a) and largest diagonal entry (diffusionScale)
+  void dense(const double *as, double a[nS_][nS_], double &maxA, double &maxDiag) const
+  {
+    for (int I = 0; I < nS_; ++I)
+      for (int J = 0; J < nS_; ++J) a[I][J] = 0.0;
+    maxA = 0.0;
+    maxDiag = 0.0;
+    for (int I = 0; I < nS_; ++I)
+      for (long m = rowptr[I]; m < rowptr[I + 1]; ++m)
+      {
+        a[I][colind[m]] = as[m];
+        maxA = std::fmax(maxA, as[m]);
+        if (colind[m] == I) maxDiag = std::max(maxDiag, std::fabs(as[m]));
+      }
+  }
+};
+
+template <int nS_>
+struct ADRElement : DenseMasks
+{
+  static constexpr int nc = 1, nSpace = nS_;
+  static constexpr bool has_mass = false, has_hamiltonian = false;
+  ADRSparse<nS_> sp;
+  const double *qa, *qv, *qr, *nd;
+  ADRH_FN ADRPoint<nS_> bindPoint(int q) const
+  {
+    ADRPoint<nS_> p;
+    double maxA, maxDiag;
+    sp.dense(qa + (std::size_t)q * sp.nnz, p.a, maxA, maxDiag);
+    for (int I = 0; I < nS_; ++I)
+    {
+      p.v[I] = qv[(std::size_t)q * nS_ + I];
+      p.a[I][I] += nd[q];
+    }
+    p.r = qr[q];
+    return p;
+  }
+  ADRH_FN void evaluate(double t, const double x[3], const double u[1], const double gu[1][nS_], Terms<1, nS_> &T) const
+  {
+    bindPoint(0).evaluate(t, x, u, gu, T);
+  }
+};
+
+template <int nS_>
+struct ADRMesh
+{
+  static constexpr int nc = 1, nSpace = nS_;
+  ADRSparse<nS_> sp;
+  const double *qa, *qv, *qr, *nd;
+  int nQ;
+  ADRElement<nS_> bindElement(int eN) const
+  {
+    ADRElement<nS_> e;
+    e.sp = sp;
+    e.qa = qa + (std::size_t)eN * nQ * sp.nnz;
+    e.qv = qv + (std::size_t)eN * nQ * nS_;
+    e.qr = qr + (std::size_t)eN * nQ;
+    e.nd = nd + (std::size_t)eN * nQ;
+    return e;
+  }
+};
+
+template <class S>
+void adrCall(py::object d, bool jac)
+{
+  constexpr int nS = S::nS, nD = S::nDOF;
+  Call<S> c(std::move(d), jac);
+  Args &A = c.A;
+  std::vector<py::ssize_t> sh;
+  // the sparse pattern, widened to long
+  Index rp = A.idx("sd_rowptr"), ci = A.idx("sd_colind");
+  std::vector<long> rowptr(nS + 1), colind;
+  for (int I = 0; I <= nS; ++I) rowptr[I] = rp[I];
+  for (long m = 0; m < rowptr[nS]; ++m) colind.push_back(ci[m]);
+  ADRSparse<nS> sp{rowptr.data(), colind.data(), (int)rowptr[nS]};
+  ADRMesh<nS> M;
+  M.sp = sp;
+  M.qa = A.d("q_a"); M.qv = A.d("q_v"); M.qr = A.d("q_r"); M.nd = A.d("q_numDiff_u_last"); M.nQ = c.nQ;
+  const double *h = A.d("elementDiameter"), *aDiv = A.d("q_a_div");
+  const double Ct_sge = A.scalar("Ct_sge"), useMetrics = A.scalar("useMetrics"), sge = A.scalar("sgeDiffusion");
+  const double sc = A.scalar("shockCapturingDiffusion"), uref = A.scalar("sc_uref"), scBeta = A.scalar("sc_alpha");
+  double *numDiff = jac ? nullptr : A.d("q_numDiff_u"), *cfl = jac ? nullptr : A.d("cfl");
+  double X[nD * 3], ue[nD], Re[nD], Je[nD * nD];
+  PointGeometry<S> Gq;
+  for (int e = 0; e < c.nE; ++e)
+  {
+    c.gather(e, X, ue);
+    // the stabilization first: it writes q_numDiff_u, which may be the very array the weak form reads as the lagged viscosity
+    double Rs[nD] = {}, Js[nD * nD] = {};
+    for (int q = 0; q < c.nQ; ++q)
+    {
+      Gq.compute(X, c.qp.data() + q * nS);
+      const double dV = Gq.adet * c.dV_ref[q];
+      const std::size_t k = (std::size_t)e * c.nQ + q;
+      double gu[nS] = {};
+      for (int b = 0; b < nD; ++b)
+        for (int I = 0; I < nS; ++I) gu[I] += ue[b] * Gq.gw[b][I];
+      double a[nS][nS], maxA, maxDiag;
+      sp.dense(M.qa + k * sp.nnz, a, maxA, maxDiag);
+      const double *v = M.qv + k * nS, *ad = aDiv + k * nS;
+      double G[nS][nS], GddG = 0.0;
+      for (int I = 0; I < nS; ++I)
+        for (int J = 0; J < nS; ++J)
+        {
+          G[I][J] = 0.0;
+          for (int K = 0; K < nS; ++K) G[I][J] += Gq.Jinv[K][I] * Gq.Jinv[K][J];
+          GddG += G[I][J] * G[I][J];
+        }
+      double nrmV = 0.0, vGv = 0.0, adv = 0.0, divTerm = 0.0, gGg = 0.0, ngu = 0.0;
+      for (int I = 0; I < nS; ++I)
+      {
+        nrmV += v[I] * v[I];
+        adv += v[I] * gu[I];
+        divTerm += ad[I] * gu[I];      // P1: the Hessian part of div(a grad u) is zero
+        ngu += gu[I] * gu[I];
+        for (int J = 0; J < nS; ++J) { vGv += v[I] * G[I][J] * v[J]; gGg += gu[I] * G[I][J] * gu[J]; }
+      }
+      nrmV = std::sqrt(nrmV);
+      const double pde = adv + M.qr[k] + sge * (-divTerm);
+      const double tau0 = 1.0 / (2.0 * nrmV / h[e] + sge * 4.0 * maxDiag / (h[e] * h[e]) + 0.0 + 1.0e-8);
+      const double tau1 = 1.0 / std::sqrt(Ct_sge * 0.0 * 0.0 + vGv + 1.0e-8);
+      const double tau = useMetrics * tau1 + (1.0 - useMetrics) * tau0;
+      if (!jac)
+      {
+        cfl[k] = nrmV / h[e];
+        const double nd0 = sc * 0.5 * h[e] * std::fabs(pde) / std::sqrt(ngu + 1.0e-12);
+        const double nd1 = sc * std::fabs(pde) * std::pow(1.0 / std::sqrt(gGg + 1.0e-12), 2.0 - scBeta) *
+                           std::pow(1.0 / (uref * std::sqrt(GddG + 1.0e-12)), scBeta - 1.0);
+        numDiff[k] = useMetrics * nd1 + (1.0 - useMetrics) * nd0;
+      }
+      for (int i = 0; i < nD; ++i)
+      {
+        double Lstar = 0.0;
+        for (int I = 0; I < nS; ++I) Lstar -= v[I] * (Gq.gw[i][I] * dV);
+        if (!jac) Rs[i] += (-tau * pde) * Lstar;
+        else
+          for (int j = 0; j < nD; ++j)
+          {
+            double dpde = 0.0, ddiv = 0.0;
+            for (int I = 0; I < nS; ++I) { dpde += v[I] * Gq.gw[j][I]; ddiv += ad[I] * Gq.gw[j][I]; }
+            Js[i * nD + j] += (-tau * (dpde + sge * (-ddiv))) * Lstar;
+          }
+      }
+    }
+    if (jac)
+    {
+      elementSpaceOne<ADRMesh<nS>, S, false, true>(M, X, ue, nullptr, c.nQ, c.qp.data(), c.dV_ref, 0.0, 0.0, nullptr, Je, e);
+      for (int k = 0; k < nD * nD; ++k) Je[k] += Js[k];
+      c.scatterJ(e, Je);
+    }
+    else
+    {
+      elementSpaceOne<ADRMesh<nS>, S, true, false>(M, X, ue, nullptr, c.nQ, c.qp.data(), c.dV_ref, 0.0, 0.0, Re, nullptr, e);
+      for (int k = 0; k < nD; ++k) Re[k] += Rs[k];
+      c.scatterR(e, Re);
+    }
+  }
+  // exterior faces: ADR.h's diffusive flux (weak Dirichlet with max_a times the penalty, or the prescribed flux), upwinded advective
+  // flux, and the adjoint term sigma (u - g) a n . grad w
+  const int *isDOF = A.i32("isDOFBoundary_u"), *isDF = A.i32("isDiffusiveFluxBoundary_u"), *isAF = A.i32("isAdvectiveFluxBoundary_u");
+  const double *bcU = A.d("ebqe_bc_u_ext"), *bcFlux = A.d("ebqe_bc_flux_u_ext"), *pen = A.d("ebqe_penalty_ext");
+  const double *ea = A.d("ebqe_a"), *ev = A.d("ebqe_v");
+  const double sigma = A.scalar("eb_adjoint_sigma");
+  PointGeometry<S> Gf;
+  for (int i = 0; i < c.nExt; ++i)
+  {
+    const long ebN = c.extFaces[i];
+    const int e = (int)c.faceElements[(std::size_t)ebN * 2], kf = (int)c.faceLocal[(std::size_t)ebN * 2];
+    c.gather(e, X, ue);
+    double Rf[nD] = {}, Jf[nD * nD] = {};
+    for (int q = 0; q < c.nQf; ++q)
+    {
+      const std::size_t kb = (std::size_t)i * c.nQf + q;
+      Gf.compute(X, c.xiRef.data() + ((std::size_t)kf * c.nQf + q) * nS);
+      double nrm[3], vn;
+      Gf.faceNormal(kf, nrm, vn);
+      const double dS = vn * c.dS_ref[q];
+      const double *w = c.psiF.data() + ((std::size_t)kf * c.nQf + q) * nD;
+      double u = 0.0, gu[nS] = {};
+      for (int b = 0; b < nD; ++b)
+      {
+        u += ue[b] * w[b];
+        for (int I = 0; I < nS; ++I) gu[I] += ue[b] * Gf.gw[b][I];
+      }
+      double a[nS][nS], maxA, maxDiag;
+      sp.dense(ea + kb * sp.nnz, a, maxA, maxDiag);
+      const double *v = ev + kb * nS;
+      const double bc = isDOF[kb] * bcU[kb] + (1 - isDOF[kb]) * u;
+      double flow = 0.0;
+      for (int I = 0; I < nS; ++I) flow += nrm[I] * v[I];
+      const double adjoint = (1.0 - isDF[kb]) * isDOF[kb] * sigma;
+      if (!jac)
+      {
+        double fd = 0.0;
+        if (isDF[kb] == 1) fd = bcFlux[kb];
+        else if (isDOF[kb] == 1)
+        {
+          for (int I = 0; I < nS; ++I)
+          {
+            double dv = 0.0;
+            for (int J = 0; J < nS; ++J) dv -= a[I][J] * gu[J];
+            fd += dv * nrm[I];
+          }
+          fd += maxA * pen[kb] * (u - bc);
+        }
+        double fa;
+        if (isDOF[kb] == 1) fa = flow >= 0.0 ? u * flow : bc * flow;
+        else if (isAF[kb] == 1) fa = bcFlux[kb];
+        else fa = flow >= 0.0 ? u * flow : 0.0;
+        for (int a_ = 0; a_ < nD; ++a_)
+        {
+          double adj = 0.0;
+          for (int I = 0; I < nS; ++I)
+            for (int J = 0; J < nS; ++J) adj += adjoint * (u - bc) * a[I][J] * nrm[J] * (Gf.gw[a_][I] * dS);
+          Rf[a_] += (fd + fa) * (w[a_] * dS) + adj;
+        }
+      }
+      else
+      {
+        double dflux = 0.0;
+        if (isDOF[kb] == 1) dflux = flow >= 0.0 ? flow : 0.0;
+        else if (isAF[kb] == 1) dflux = 0.0;
+        else if (flow >= 0.0) dflux = flow;
+        for (int j = 0; j < nD; ++j)
+        {
+          double fj = 0.0;
+          if (isDF[kb] == 0 && isDOF[kb] == 1)
+          {
+            for (int I = 0; I < nS; ++I)
+            {
+              double dv = 0.0;
+              for (int J = 0; J < nS; ++J) dv -= a[I][J] * Gf.gw[j][J];
+              fj += dv * nrm[I];
+            }
+            fj += maxA * pen[kb] * w[j];
+          }
+          fj += dflux * w[j];
+          for (int a_ = 0; a_ < nD; ++a_)
+          {
+            double adj = 0.0;
+            for (int I = 0; I < nS; ++I)
+              for (int J = 0; J < nS; ++J) adj += adjoint * w[j] * a[I][J] * nrm[J] * (Gf.gw[a_][I] * dS);
+            Jf[a_ * nD + j] += fj * (w[a_] * dS) + adj;
+          }
+        }
+      }
+    }
+    if (jac) c.scatterJFace(e, ebN, Jf);
+    else c.scatterR(e, Rf);
+  }
+}
 } // namespace fam4
 } // namespace adrh

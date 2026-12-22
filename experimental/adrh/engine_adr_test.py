@@ -3,6 +3,8 @@ Jacobian call after it, and proteus's outputs, captured from a run in check mode
 
   richards_gl6_3d.npz     test/griffiths_lane_6 (3D, seepage faces, weak Dirichlet), the 5th residual call
   richards_celia_1d.npz   test/richards/test_1 (1D column, STABILIZATION_TYPE=0), the 41st or 42nd residual call
+  adr_fitted_2d.npz       test/ci/ladr_fitted_2d (ADR's plain path, test=2.0, weak Dirichlet with the adjoint term), the 4th call
+(the fixtures hold only the arrays the engine reads)
 
 Every output the engine writes must agree with proteus's to 1e-11 of its largest entry (the gate, E2); and what the engine does not cover
 is refused by name. Run: python engine_adr_test.py (adrh_adr built by adr_build.sh; skipped without it), or under pytest."""
@@ -75,8 +77,15 @@ class Refusals(unittest.TestCase):
         d['u_l2g'] = np.zeros((4, 6), 'i')
         self.assertEqual(engine_adr.richards_supported(d), (False, 'not P1'))
 
+    def test_adr_refusals(self):
+        d = {'mesh_l2g': np.zeros((4, 3), 'i'), 'u_l2g': np.zeros((4, 3), 'i')}
+        self.assertEqual(engine_adr.adr_supported(d), (True, ''))
+        for key in ('embeddedBoundary', 'immersedBoundary', 'PG'):
+            self.assertFalse(engine_adr.adr_supported(dict(d, **{key: 1}))[0], key)
+        self.assertEqual(engine_adr.adr_supported(dict(d, u_l2g=np.zeros((4, 6), 'i'))), (False, 'not P1'))
+
     def test_unglued_families_refuse(self):
-        for name in ('adr', 'tadr'):
+        for name in ('tadr',):
             residual, _ = engine_adr.make(None, name)
             self.assertFalse(residual.supported({})[0])
         with self.assertRaises(ValueError):
@@ -92,7 +101,7 @@ class Fixtures(unittest.TestCase):
     def check(self, path):
         adrh = module()
         r_in, r_out, j_in, j_out = load(path)
-        residual, jacobian = engine_adr.make(adrh, 'richards')
+        residual, jacobian = engine_adr.make(adrh, str(np.load(os.path.join(HERE, path))['family']))
         self.assertEqual(residual.supported(r_in), (True, ''))
         d = dict(r_in)
         residual(d)
@@ -112,6 +121,9 @@ class Fixtures(unittest.TestCase):
 
     def test_celia_1d(self):
         self.check('richards_celia_1d.npz')
+
+    def test_adr_fitted_2d(self):
+        self.check('adr_fitted_2d.npz')
 
 
 if __name__ == '__main__':
