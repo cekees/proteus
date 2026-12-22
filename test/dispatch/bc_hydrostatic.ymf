@@ -1,0 +1,24 @@
+# dambreak_short.ymf with a hydrostatic outlet on the right side, the sea at y = 0.5123: the pressure (zero at the top,
+# 1.8 m), the level set and the phase indicator (a sharp step: a ramp over 1e-9) are profiles of the depth; the tangential velocity is zero
+# (setHydrostaticPressureOutletWithDepth, smoothing 1e-9: the spec's profiles are the sharp ones). Compared with
+# bc_dambreak.py right=hydrostatic by an error norm, not bitwise: the setter smooths the interface by 1e-9.
+extends: dambreak_short.ymf
+
+model:
+  strong_form:
+    boundary_regions:
+      - {name: right, where: "x = 3.22"}
+      - {name: walls, where: "x = 0 or y = 0"}
+      - {name: top, where: "y = 1.8"}
+    boundary_conditions:
+      - region: right
+        variable: p
+        type: dirichlet
+        formula: "9.8 (998.2 (1.2877 − (y − 0.5123)) + (1.205 − 998.2) (1.2877 − max(y − 0.5123, 0)))"
+      - {region: right, variable: φ, type: dirichlet, formula: "y − 0.5123"}
+      - {region: right, variable: χ, type: dirichlet, formula: "max(min((y − 0.5123) / 1e-9, 1), 0)"}
+      - {region: right, variable: v, type: dirichlet, component: tangential, value: 0.0}
+      - {region: right, variable: v, type: neumann, component: normal, value: 0.0}
+    boundary_sets:
+      - {region: walls, set: free_slip}
+      - {region: top, set: atmosphere}

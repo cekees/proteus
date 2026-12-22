@@ -1,0 +1,17 @@
+# box_inflow.ymf with walls on the sides y = 0 and y = 10, the inflow at x = 0 and the open end at x = 40: a boundary
+# treatment on each region by position (C5 R2), SWFlow's ``walls`` function. test_dispatch_bc.py runs it against
+# bc_box_flow.py walls=1.
+extends: box_inflow.ymf
+
+model:
+  strong_form:
+    boundary_regions:
+      - {name: walls, where: "y = 0 or y = 10"}
+      - {name: open, where: "x = 40"}
+      - {name: inlet, where: "x = 0"}
+    boundary_sets:
+      - {region: walls, set: wall}
+      - {region: open, set: outflow}
+    boundary_conditions:
+      - {region: inlet, variable: h, type: dirichlet, value: 1.0, units: m}
+      - {region: inlet, variable: q, type: dirichlet, formula: "(1.5, 0)"}
