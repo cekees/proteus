@@ -20,8 +20,16 @@ if not galerkin:
     timeIntegration = Richards.ThetaScheme
 timeOrder = 1
 #stepController = Min_dt_controller
-nonlinearIterationsFloor = 6
-nonlinearIterationsCeil  = 12 # 8
+# Step-size window and Newton damping (engine-2 B4). The Jacobian is exact Newton for this residual (STABILIZATION_TYPE 2,
+# LSCHEME_L 0: a central difference of the residual agrees with J du to 1e-6 relative); what kept dt at 1e-8 was one
+# top-boundary node at the edge of the pond (x = 1.125, y = 5, VG n = 1.89 < 2, so k_r has an unbounded slope at psi = 0)
+# where the first Newton update of each step jumps from the saturated to the dry side (|r| 20-70 -> 1e5) and the next
+# 6-8 iterations creep back linearly (factor ~3.7 each): 10-13 iterations a step, above the old floor/ceil 6/12, so dt
+# never grew and was cut. A backtracking line search removes the jump; the 10/16 window matches the iterations left.
+# Measured, serial, T = 1e-5: 7009 steps, 50415 Newton its, 335 s -> 18 steps, 124 its, 1.1 s (pressure head l2 rel
+# 1e-3); T = 0.3: did not finish (r32: 56694 steps reached t = 6.55e-5 in 1180 s) -> 227 steps, 0 failed, 1429 its, 12 s.
+nonlinearIterationsFloor = 10
+nonlinearIterationsCeil  = 16
 dtNLgrowFactor = 2
 dtNLreduceFactor = 0.5
 dtNLfailureReduceFactor = 0.5
@@ -96,7 +104,7 @@ tolFac = 0.0
 nl_atol_res = 1.0e-8
 
 maxNonlinearIts = 30#1001
-maxLineSearches =0
+maxLineSearches = 5
 
 matrix = SparseMatrix
 
