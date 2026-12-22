@@ -4,10 +4,15 @@
 and ``NS_base`` puts it where ``velocityFunction`` finds it at a hot start (``_restoreHdivVelocity``), before the first
 post-processing recomputes the field from the solution. ``hdiv_hotstart_mpi.py`` writes the velocity of
 test/post_processing's vpp_poisson_2d (RT0: ``pwl``, BDM1: ``pwl-bdm``) with ``--writeVelocityPostProcessor``, then hot
-starts the deck from the archive's last frame. For RT0 and BDM1, on 1 and 2 ranks (partition pinned), in a global archive and
+starts the deck from the archive's last frame. For RT0, BDM1 and BDM2, on 1, 2 and 4 ranks (partition pinned), in a global archive and
 in one file per rank, the restored field's owned dofs are the written ones bit for bit, and so is every dof the rank holds
 (the owner's version in a global archive, the rank's own in a per-rank one). Without the restore (the control,
 ``NORESTORE=1``) ``velocityFunction`` is built from a velocity that was never post-processed and differs.
+
+The written field is the one the uninterrupted run holds at the restart instant, so the test needs that run to reach the
+final time with every step taken: at 4 ranks it did not (CG with the restricted additive Schwarz, which is not symmetric,
+hit ksp_max_it on the BDM2 case, every step failed and the run stopped at t = 0.00195 without a solver state), and the hot
+start read that frame and "did not restore the field". The driver now reports the time and the failure flag of each run.
 """
 import json
 import os
@@ -46,7 +51,7 @@ def _bdm2_is_archived():
     return getattr(PPT.VPP_PWL_BDM2, "hdivFamily", None) == "bdm2"
 
 
-@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("ranks", [1, 2, 4])
 @pytest.mark.parametrize("variant,order", [("pwl", "1"), ("pwl-bdm", "1"), ("pwl-bdm2", "2")], ids=["rt0", "bdm1", "bdm2"])
 @pytest.mark.parametrize("layout", ["global", "per-rank"])
 def test_the_h_div_velocity_of_a_hot_start_is_the_archived_field_bit_for_bit(request, tmp_path, ranks, variant, order, layout):
@@ -55,9 +60,12 @@ def test_the_h_div_velocity_of_a_hot_start_is_the_archived_field_bit_for_bit(req
     if variant == "pwl-bdm2" and not _bdm2_is_archived():
         pytest.skip("VPP_PWL_BDM2 does not declare the bdm2 H(div) family yet (row A4, PR c10-bdm2)")
     env = dict(VPP_VARIANT=variant, order=order, **({"PERRANK": "1"} if layout == "per-rank" else {}))
-    _run(tmp_path, ranks, PHASE="write", **env)
+    written = _run(tmp_path, ranks, PHASE="write", **env)
+    # the uninterrupted run reached the final time with every step taken (the 4-rank BDM2 run did not, see above)
+    assert all(r["t"] == 1.0 and not r["failed"] for r in written), written
     rows = _run(tmp_path, ranks, PHASE="hot", **env)
     assert len(rows) == ranks
+    assert all(r["t"] == 1.0 and not r["failed"] for r in rows), rows
     assert all(r["owned_bits_equal"] and r["all_bits_equal"] and r["restored"] for r in rows), rows
     # the control: without the restore the field is whatever an un-post-processed velocity gives
     control = _run(tmp_path, ranks, PHASE="hot", NORESTORE="1", **env)
