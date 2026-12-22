@@ -270,15 +270,54 @@ def test_pro_run_records_the_weak_forms_and_an_old_archive_is_given_them(tmp_pat
 
 # --- C51 close-out (c): the momentum and pressure terms at a quadrature point, 1, 2 and 4 ranks ---------------------------
 
+# Runs ``weak_tau_probe.py`` in this process with its stdout teed into a buffer, then gathers every rank's ``WEAK_TAU``
+# objects on rank 0, which writes them (rank order) to one JSON file. Reading the ranks' shared stdout instead broke when
+# a rank's line (0.8 to 17.6 KB on 4 ranks, --rans2p-terms) was split at a 4 KiB pipe write and another rank's output
+# landed inside it (aarch64).
+_GATHER = r"""
+import io, json, os, runpy, sys
+probe, out, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+sys.argv = [probe] + args
+
+
+class Tee(io.TextIOBase):
+    def __init__(self, stream):
+        self.stream, self.buffer_ = stream, io.StringIO()
+
+    def write(self, text):
+        self.buffer_.write(text)
+        return self.stream.write(text)
+
+    def flush(self):
+        self.stream.flush()
+
+    def fileno(self):
+        return self.stream.fileno()
+
+
+tee = sys.stdout = Tee(sys.stdout)
+runpy.run_path(probe, run_name="__main__")
+sys.stdout = tee.stream
+mine = [json.loads(x[len("WEAK_TAU "):]) for x in tee.buffer_.getvalue().splitlines() if x.startswith("WEAK_TAU ")]
+from mpi4py import MPI
+everyone = MPI.COMM_WORLD.gather(mine, root=0)
+if MPI.COMM_WORLD.rank == 0:
+    with open(out + ".part", "w") as f:
+        json.dump([line for rank in everyone for line in rank], f)
+    os.replace(out + ".part", out)
+"""
+
+
 def _probe_lines(tmp_path, ranks, *args):
     """The ``WEAK_TAU`` objects every rank of ``weak_tau_probe.py`` prints (``mpiexec -n ranks`` when ranks > 1; the
-    ranks share one directory for the deck's output)."""
+    ranks share one directory for the deck's output), in rank order, read from the one file rank 0 writes."""
     shared = tmp_path / ("ranks%d" % ranks)
     shared.mkdir(exist_ok=True)
+    gathered = tmp_path / ("weak_tau_ranks%d.json" % ranks)
     env = dict(os.environ, OMP_NUM_THREADS="1", PETSC_OPTIONS="-mat_partitioning_type current",
                WEAK_PROBE_DIR=str(shared), PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
     env.setdefault("FI_PROVIDER", "tcp")
-    command = [sys.executable, os.path.join(HERE, "weak_tau_probe.py"), *args]
+    command = [sys.executable, "-c", _GATHER, os.path.join(HERE, "weak_tau_probe.py"), str(gathered), *args]
     if ranks > 1:
         import shutil
         if shutil.which("mpiexec") is None:
@@ -286,7 +325,8 @@ def _probe_lines(tmp_path, ranks, *args):
         command = ["mpiexec", "-n", str(ranks)] + command
     ran = subprocess.run(command, cwd=str(tmp_path), capture_output=True, text=True, timeout=1500, env=env)
     assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
-    lines = [json.loads(x[len("WEAK_TAU "):]) for x in ran.stdout.splitlines() if x.startswith("WEAK_TAU ")]
+    with open(gathered) as f:
+        lines = json.load(f)
     assert len(lines) == ranks
     return lines
 
