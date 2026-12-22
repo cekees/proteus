@@ -33,6 +33,30 @@ _WALL_START = time.time()
 __all__ = ["add_parser", "run", "model_kind"]
 
 
+def engine_choice(text):
+    """argparse type of ``--engine``: ``off``, ``on``, ``check`` or per model (``vof=on,ncls=check``)."""
+    from proteus import EngineSwitch
+    try:
+        EngineSwitch.parse_request(text, "--engine")
+    except ValueError as e:
+        message = str(e)
+        raise argparse.ArgumentTypeError(message.split(": ", 1)[1] if message.startswith("--engine: ") else message)
+    return text
+
+
+def add_engine_argument(group):
+    """``--engine`` of ``pro run MODEL.py`` and of ``pro run SPEC.ymf`` (proteus.cli.ymfrun): the same name and words."""
+    group.add_argument("--engine", type=engine_choice, default=None, metavar="off|on|check",
+                       help="the generated-kernel engine for the level-set models (VOF, NCLS, RDLS, MCorr; RANS2P and the other "
+                            "families stay proteus's). off (the default): proteus's kernels, nothing changes. on: the engine "
+                            "answers each residual and Jacobian call it covers; a call it does not cover stays proteus's and is "
+                            "counted with its reason in the report printed at the end. check: proteus's kernels drive the run, "
+                            "the engine answers the same calls on copies, and the first call that differs by more than "
+                            "PROTEUS_ENGINE_TOLERANCE (default 1e-8, of the run's largest entry) stops the run. A model list "
+                            "(vof=on,ncls=check) sets models singly. Needs the engine module (experimental/adrh, adrh_gen); "
+                            "PROTEUS_ENGINE sets the default for runs without the flag")
+
+
 def add_parser(subparsers):
     p = add_command(
         subparsers, "run",
@@ -53,6 +77,9 @@ def add_parser(subparsers):
     g.add_argument("--pumi", action="store_true",
                    help="TwoPhaseFlow: attach a PUMI adapt manager "
                         "(parun --genPUMI)")
+
+    g = p.add_argument_group("engine")
+    add_engine_argument(g)
 
     g = p.add_argument_group("PETSc")
     g.add_argument("-P", "--petsc", metavar="'-OPTION VALUE ...'",
@@ -392,7 +419,12 @@ def run(args):
     from proteus import Context
     Context.contextOptionsString = _context_string(args)
 
+    from proteus import EngineSwitch
+    if args.engine is not None:
+        EngineSwitch.request(args.engine)        # before the model is loaded: a TwoPhaseFlowProblem takes it as its starting choices
     so, pList, nList, sList, two_phase = _load(args, log)
+    if not two_phase:
+        EngineSwitch.apply_requested()           # an so or p/n module has no problem to carry the choices
 
     if not args.hot_start:
         error = _bring_mesh_up_to_date(args, comm, pList, nList, log)
@@ -404,6 +436,7 @@ def run(args):
     opts = _options(args)
     ns, status = solve(comm, so, pList, nList, sList, opts, two_phase,
                        profile=args.profile, setup_only=args.setup_only)
+    EngineSwitch.log_report()
     return status
 
 

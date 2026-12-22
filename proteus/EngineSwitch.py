@@ -14,7 +14,11 @@ The choices live on the problem: ``TwoPhaseFlowProblem.engine`` (``problem.engin
 ``problem.engine.set_all('on')``) and ``ADRProblem.run(..., engine=...)``. ``TwoPhaseFlowProblem.initializeAll`` hands them to
 :func:`apply`, which is the only place a kernel is replaced. Without a deck change the environment variable
 ``PROTEUS_ENGINE`` sets the choices the problem starts with: ``on``, ``check``, ``off``, or per model
-``vof=on,ncls=check``; ``PROTEUS_ENGINE_TOLERANCE`` the tolerance of ``check``.
+``vof=on,ncls=check``; ``PROTEUS_ENGINE_TOLERANCE`` the tolerance of ``check``. ``pro run --engine`` (and ``pro run SPEC.ymf
+--engine``) does the same through :func:`request`, which wins over the environment: the choices every problem built afterwards in
+this process starts with. A run that is not a ``TwoPhaseFlowProblem`` (an ``so`` module, a p and an n module) has no problem to
+carry them: :func:`apply_requested` installs them before its models are built. :func:`log_report` says at the end of a run what
+the engine answered.
 
 Models: the level-set four (``vof``, ``ncls``, ``rdls``, ``mcorr``; 2D and 3D, the kernels of proteus.kernels.VOF, NCLS, RDLS,
 MCorr) are covered today. ``flow`` (RANS2P) and the ADR family are named so that the choice exists, and ``on``/``check`` for
@@ -33,7 +37,7 @@ import sys
 import time
 
 __all__ = ["MODES", "MODELS", "EngineChoices", "EngineUnavailable", "EngineCheckError", "apply", "report", "format_report",
-           "reset", "installed", "resolve_adr"]
+           "reset", "installed", "resolve_adr", "request", "requested", "parse_request", "log_report", "apply_requested", "totals", "clear_totals"]
 
 MODES = ("off", "on", "check")
 
@@ -72,17 +76,40 @@ class EngineCheckError(AssertionError):
     """``check``: the engine and proteus's kernel differ by more than the tolerance."""
 
 
-def _parse_environment(text):
-    """``on`` | ``check`` | ``off`` | ``vof=on,ncls=check`` -> {model: mode} ('*' is every model)."""
+def parse_request(text, what="PROTEUS_ENGINE"):
+    """``on`` | ``check`` | ``off`` | ``vof=on,ncls=check`` -> {model: mode} ('*' is every model); a bad mode or model raises
+    ValueError naming ``what``."""
     out = {}
     for item in [t.strip() for t in (text or "").split(",") if t.strip()]:
-        key, _, mode = item.partition("=")
-        if not _:
+        key, sep, mode = item.partition("=")
+        if not sep:
             key, mode = "*", key
+        key, mode = key.strip(), mode.strip()
         if mode not in MODES:
-            raise ValueError("PROTEUS_ENGINE: %r is not one of %s" % (item, ", ".join(MODES)))
-        out[key.strip()] = mode
+            raise ValueError("%s: %r is not one of %s" % (what, item, ", ".join(MODES)))
+        if key != "*" and key not in MODELS and key not in PLANNED:
+            raise ValueError("%s: %r names no model (models: %s)" % (what, item, ", ".join(tuple(MODELS) + tuple(PLANNED))))
+        out[key] = mode
     return out
+
+
+_parse_environment = parse_request
+
+#: what ``pro run --engine`` asked for (the text), or None: wins over PROTEUS_ENGINE
+_REQUEST = [None]
+
+
+def request(text):
+    """Set the choices every :class:`EngineChoices` made from now on starts with (``on``, ``check``, ``off`` or ``vof=on,ncls=check``;
+    ``None`` takes the request back and leaves the environment's). ``pro run --engine`` calls this before it loads the model."""
+    if text is not None:
+        parse_request(text, "engine")
+    _REQUEST[0] = text
+
+
+def requested():
+    """The text :func:`request` was given (None when there is none): what ``pro run --engine`` asked for."""
+    return _REQUEST[0]
 
 
 class EngineChoices(object):
@@ -93,9 +120,9 @@ class EngineChoices(object):
     def __init__(self):
         object.__setattr__(self, "_modes", dict.fromkeys(self._names, "off"))
         object.__setattr__(self, "tolerance", DEFAULT_TOLERANCE)
-        env = os.environ.get("PROTEUS_ENGINE")
+        env = _REQUEST[0] if _REQUEST[0] is not None else os.environ.get("PROTEUS_ENGINE")
         if env:
-            for key, mode in _parse_environment(env).items():
+            for key, mode in parse_request(env, "engine" if _REQUEST[0] is not None else "PROTEUS_ENGINE").items():
                 if key == "*":
                     self.set_all(mode)
                 else:
@@ -254,6 +281,7 @@ class _State(object):
     def __init__(self):
         self.patched = []        # (module, attribute, original)
         self.stats = {}          # model -> dict
+        self.history = {}        # model -> {calls, engine_calls, fallback}: the problems built since the last clear_totals(), before the current one
         self.backend = None
 
 
@@ -314,13 +342,33 @@ def _proxy_class(name, real, mode, backend, stats):
             object.__setattr__(self, "engine", backend.make(name))
             object.__setattr__(self, "rseen", None)
             object.__setattr__(self, "last", "proteus")
+            object.__setattr__(self, "dirty", False)       # the engine answered a residual call that proteus's kernel did not see
+            object.__setattr__(self, "residual_call", None)
 
         def __getattr__(self, attr):
             if attr == resid_name:
                 return self.residual
             if attr == jac_name:
                 return self.jacobian
+            if self.dirty:
+                self._sync_kernel()
             return getattr(self.k, attr)
+
+        def _sync_kernel(self):
+            """Every other method of the kernel (MCorr's elementSolve, elementConstantSolve, globalConstantRJ, ...) runs on the state the
+            kernel's own residual call left in it (MCorr.h sets gf.useExact and the cut-cell boundary sets there, and its element solves
+            do not set them again): with the engine answering the residual that state is the one of the kernel's last call, or none. So
+            before such a method the kernel answers the last residual call once more, on the call's own arguments, and what it wrote
+            is put back (as ``check`` does around every call)."""
+            object.__setattr__(self, "dirty", False)
+            if self.residual_call is None:
+                return
+            args, extra = self.residual_call
+            d = args.seen
+            pre = {k: np.array(d[k], copy=True) for k in outs}
+            getattr(self.k, resid_name)(args, *extra)
+            for k in outs:
+                d[k][:] = pre[k]
 
         def _fail(self, what, err):
             raise EngineCheckError("engine check, %s %s: the engine and proteus's kernel differ by %.2e (relative to the run's largest entry) "
@@ -359,6 +407,8 @@ def _proxy_class(name, real, mode, backend, stats):
                 self.engine.residual(d, *extra)
                 stats["engine_calls"] += 1
                 stats["time_engine"] += time.perf_counter() - t0
+                object.__setattr__(self, "dirty", True)
+                object.__setattr__(self, "residual_call", (args, extra))
             else:
                 kernel(args, *extra)
                 stats["time_proteus"] += time.perf_counter() - t0
@@ -427,7 +477,7 @@ def apply(choices):
         if name in PLANNED:
             raise EngineUnavailable("engine.%s = %r: not available yet: %s" % (name, active[name], PLANNED[name]))
     reset()
-    _STATE.stats = {}
+    _fold_stats()
     backend = _backend()
     _STATE.backend = backend
     from proteus import cArgumentsDict
@@ -443,10 +493,70 @@ def apply(choices):
     return {name: s["mode"] for name, s in _STATE.stats.items()}
 
 
+def _add_totals(into, name, s):
+    h = into.setdefault(name, dict(calls=0, engine_calls=0, fallback={}))
+    h["calls"] += s["calls"]
+    h["engine_calls"] += s["engine_calls"]
+    for why, n in s["fallback"].items():
+        h["fallback"][why] = h["fallback"].get(why, 0) + n
+
+
+def _fold_stats():
+    """Keep what the models of the installed problem did (they are replaced by the next apply)."""
+    for name, s in _STATE.stats.items():
+        _add_totals(_STATE.history, name, s)
+    _STATE.stats = {}
+
+
+def totals():
+    """{model: {calls, engine_calls, fallback: {reason: calls}}} over every problem the switch was applied to since
+    :func:`clear_totals` (a test session with many problems: did the engine answer anything at all, and what stayed proteus's)."""
+    out = {}
+    for name, h in _STATE.history.items():
+        _add_totals(out, name, h)
+    for name, s in _STATE.stats.items():
+        _add_totals(out, name, s)
+    return out
+
+
+def clear_totals():
+    _STATE.history = {}
+
+
 def report():
     """Per model: mode, calls, how many the engine answered, the calls left to proteus by reason, and in ``check`` the worst
     relative differences of the outputs and the Jacobian."""
     return {name: dict(s, backend=_STATE.backend.name if _STATE.backend else None) for name, s in _STATE.stats.items()}
+
+
+def apply_requested():
+    """For a run with no ``TwoPhaseFlowProblem`` to carry the choices (an ``so`` module, a p and an n module): install what
+    :func:`request` (or ``PROTEUS_ENGINE``) asks, before the models are built. Returns the {model: mode} installed."""
+    return apply(EngineChoices())
+
+
+def log_report(log=None):
+    """At the end of a run: one line per model the engine was asked for (calls, how many it answered, what stayed proteus's and
+    why; in ``check`` the worst differences) through ``log`` (default: Profiling.logEvent at level 0) and, on rank 0, the terminal.
+    A run that asked for the engine and had no model it covers says so. Silent when the engine was not asked for."""
+    text = format_report()
+    asked = _REQUEST[0] if _REQUEST[0] is not None else os.environ.get("PROTEUS_ENGINE")
+    if not text:
+        if asked and any(m != "off" for m in parse_request(asked).values()):
+            text = ("engine %s requested: no model of this run is one the engine covers (%s)" % (asked, ", ".join(MODELS)))
+        else:
+            return ""
+    if log is None:
+        from proteus import Profiling
+        log = lambda m: Profiling.logEvent(m, level=0)
+        master = Profiling.procID == 0
+    else:
+        master = True
+    for line in text.splitlines():
+        log(line)
+    if master:
+        print(text, flush=True)
+    return text
 
 
 def format_report():
