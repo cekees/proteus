@@ -141,13 +141,20 @@ _STATE = _State()
 
 def new_stats(mode, tolerance):
     return dict(mode=mode, tolerance=tolerance, calls=0, jac_calls=0, engine_calls=0, engine_jac_calls=0, fallback={}, others={},
-                scale={}, worst={}, worst_j=0.0, time_engine=0.0, time_proteus=0.0)
+                scale={}, worst={}, worst_j=0.0, worst_call_r=0.0, worst_call_j=0.0, time_engine=0.0, time_proteus=0.0)
 
 
 def _relative(a, b, scale, key):
     """max |a - b| over the largest |b| of this output in the run so far (the gate's measure)."""
     scale[key] = max(scale.get(key, 0.0), float(np.abs(b).max()) if b.size else 0.0)
     return float(np.abs(a - b).max() / max(scale[key], 1e-300)) if b.size else 0.0
+
+
+def _per_call(a, b):
+    """max |a - b| over this call's own largest |b| (a run whose Newton solver visits a huge iterate sets the run's largest entry far
+    above the converged calls': this measure is reported beside the gate's)."""
+    m = float(np.abs(b).max()) if b.size else 0.0
+    return float(np.abs(a - b).max() / m) if m > 0 else 0.0
 
 
 class EngineCheckError(AssertionError):
@@ -229,6 +236,8 @@ def proxy_class(name, real, mode, engine, stats, raise_above=True):
 
                 def counted(*a, **k):
                     stats['others'][why] = stats['others'].get(why, 0) + 1
+                    if os.environ.get('ENGINE_ADR_REPORT') and sum(stats['others'].values()) % 25 == 0:
+                        _write_report(quiet=True)
                     return target(*a, **k)
                 return counted
             return target
@@ -263,6 +272,8 @@ def proxy_class(name, real, mode, engine, stats, raise_above=True):
                 for k in pre:
                     err = _relative(d[k], post[k], stats['scale'], k)
                     stats['worst'][k] = max(err, stats['worst'].get(k, 0.0))
+                    if k == 'globalResidual':
+                        stats['worst_call_r'] = max(_per_call(d[k], post[k]), stats['worst_call_r'])
                     d[k][...] = post[k]
                 self._check('residual', stats['worst'].get('globalResidual', 0.0))
             elif here == 'on':
@@ -273,6 +284,8 @@ def proxy_class(name, real, mode, engine, stats, raise_above=True):
                 kernel(args, *extra)
                 stats['time_proteus'] += time.perf_counter() - t0
             stats['calls'] += 1
+            if os.environ.get('ENGINE_ADR_REPORT') and stats['calls'] % 25 == 0:
+                _write_report(quiet=True)          # a run stopped by its time limit still leaves its numbers
             object.__setattr__(self, 'last', here)
             object.__setattr__(self, 'rseen', d)
 
@@ -306,6 +319,7 @@ def proxy_class(name, real, mode, engine, stats, raise_above=True):
                 stats['engine_jac_calls'] += 1
                 err = _relative(G, post, stats['scale'], 'globalJacobian')
                 stats['worst_j'] = max(err, stats['worst_j'])
+                stats['worst_call_j'] = max(_per_call(G, post), stats['worst_call_j'])
                 G[:] = post
                 self._check('Jacobian', err)
             elif here == 'on':
@@ -360,7 +374,8 @@ def format_report():
         line = 'engine %-8s %-5s R calls %d (engine %d), J calls %d (engine %d)' % (name, s['mode'], s['calls'], s['engine_calls'],
                                                                                      s['jac_calls'], s['engine_jac_calls'])
         if s['mode'] == 'check' and s['engine_calls']:
-            line += '; worst relative: R %.1e, J %.1e' % (s['worst'].get('globalResidual', 0.0), s['worst_j'])
+            line += '; worst relative: R %.1e, J %.1e (per call: R %.1e, J %.1e)' % (
+                s['worst'].get('globalResidual', 0.0), s['worst_j'], s['worst_call_r'], s['worst_call_j'])
         if s['fallback']:
             line += '; left to proteus: ' + '; '.join('%s (%d)' % kv for kv in s['fallback'].items())
         if s['others']:
@@ -380,7 +395,7 @@ def _parse(text):
     return out
 
 
-def _write_report():
+def _write_report(quiet=False):
     prefix = os.environ.get('ENGINE_ADR_REPORT')
     rank = 0
     try:
@@ -389,9 +404,11 @@ def _write_report():
     except Exception:
         pass
     if prefix:
-        with open('%s.%d.json' % (prefix, rank), 'w') as f:
+        path = '%s.%d.json' % (prefix, rank)
+        with open(path + '.tmp', 'w') as f:
             json.dump(report(), f, indent=1, default=float)
-    if rank == 0:
+        os.replace(path + '.tmp', path)          # a run killed while writing leaves the last complete report
+    if rank == 0 and not quiet:
         print(format_report(), flush=True)
 
 

@@ -96,6 +96,34 @@ class Refusals(unittest.TestCase):
         self.assertEqual(set(engine_adr._parse('on')), set(engine_adr.FAMILIES))
 
 
+class Reports(unittest.TestCase):
+    """The two measures (run-relative and per call) and the report file a run leaves (written whole or not at all)."""
+
+    def test_per_call(self):
+        b = np.array([1.0e-3, -2.0e-3])
+        self.assertAlmostEqual(engine_adr._per_call(b + np.array([0.0, 2.0e-15]), b), 1.0e-12)
+        self.assertEqual(engine_adr._per_call(np.zeros(2), np.zeros(2)), 0.0)
+        self.assertEqual(engine_adr._per_call(np.zeros(0), np.zeros(0)), 0.0)
+
+    def test_report_written_whole(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            prefix = os.path.join(d, 'r')
+            old = os.environ.get('ENGINE_ADR_REPORT')
+            os.environ['ENGINE_ADR_REPORT'] = prefix
+            try:
+                engine_adr._write_report(quiet=True)
+            finally:
+                if old is None:
+                    del os.environ['ENGINE_ADR_REPORT']
+                else:
+                    os.environ['ENGINE_ADR_REPORT'] = old
+            self.assertEqual(sorted(os.listdir(d)), ['r.0.json'])
+            with open(prefix + '.0.json') as f:
+                self.assertIsInstance(json.load(f), dict)
+
+
 @unittest.skipIf(module() is None, 'adrh_adr is not built (sh adr_build.sh)')
 class Fixtures(unittest.TestCase):
     def check(self, path):
