@@ -16,7 +16,7 @@ import numpy
 from proteus.Dispatch import DispatchError
 
 __all__ = ["BoundaryValueError", "form_of", "scalar_function", "vector_functions", "describe", "orientation", "SETTERS",
-           "apply"]
+           "check", "apply"]
 
 
 class BoundaryValueError(DispatchError):
@@ -212,6 +212,20 @@ def _hydrostatic(bc, forms, dim, scope, b_or):
 #: arguments, as the table states them
 SETTERS = {"setConstantInletVelocity": _inlet, "setConstantOutletPressure": _outlet,
            "setHydrostaticPressureOutletWithDepth": _hydrostatic}
+
+
+def check(setter, forms, dim):
+    """Refuse, by name, the value forms a value-carrying setter cannot take (a missing component, a name its code may
+    not read), without building anything: what :func:`apply` would raise, said before the mesh is made."""
+    scope = {"h": 1.0}
+    if setter == "setConstantInletVelocity":
+        vector_functions(_conditions_of(forms), "v", dim, scope)
+    elif setter == "setConstantOutletPressure":
+        scalar_function(forms["p.dirichlet"], dim, "the pressure", scope)
+    elif setter == "setHydrostaticPressureOutletWithDepth":
+        for key, what in (("p.dirichlet", "the pressure"), ("φ.dirichlet", "the level set"),
+                          ("χ.dirichlet", "the phase indicator")):
+            scalar_function(forms[key], dim, what, scope)
 
 
 def apply(bc, setter, kwargs, dim, scope=None, side=None):

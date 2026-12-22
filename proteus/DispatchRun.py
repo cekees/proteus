@@ -24,6 +24,7 @@ import warnings
 
 import numpy
 
+from proteus import BoundaryKinds as kbk
 from proteus import DispatchBoundary as DB
 from proteus import DispatchTable as table
 from proteus.Dispatch import DispatchError, resolve
@@ -646,6 +647,10 @@ def tank_sides(split):
             if setter.get("values"):
                 # the setter's value-carrying slots are the spec's: its value forms are the argument (DispatchBoundary)
                 kwargs["forms"] = DB.describe(have)
+                try:
+                    DB.check(setter["setter"], kwargs["forms"], dim)
+                except DB.BoundaryValueError as exc:
+                    raise RealizeError("region %s (%s): %s" % (region, where, exc)) from None
             for argument, (variable, kind, *path) in (setter.get("kwargs") or {}).items():
                 value = next(c for c in have if (c["variable"], c["type"]) == (variable, kind))
                 for key in (path[0] if path else "value").split("."):
@@ -1215,8 +1220,11 @@ def _is_state(condition, unknowns):
 
 
 def _state_fields(condition, unknowns):
-    """{SWFlow variable: number} a state gives: the components it acts on (``components``, the names ymf gives them;
-    else the Cartesian ``component``; else all of the variable's), each with its value."""
+    """{SWFlow variable: number or ``g(x, t)``} a state gives: the components it acts on (``components``, the names ymf
+    gives them; else the Cartesian ``component``; else all of the variable's), each with its value: a number, an
+    expression of x, y and t (ymf's ``formula``), or a tabulated series (one component per condition: a series is one
+    number per time). A number is the number itself (the decks' constant), the others a function
+    (:mod:`proteus.DispatchBoundary`)."""
     comps = unknowns[condition["variable"]]
     if condition.get("components"):
         where = list(condition["components"])
@@ -1229,39 +1237,54 @@ def _state_fields(condition, unknowns):
     else:
         where = list(comps)
     value = condition.get("value")
-    if isinstance(value, dict):
-        values = {c: value[c] for c in where if c in value}
+    if condition.get("series") is not None:
+        if len(where) != 1:
+            raise RealizeError("the state of %s on %s is a series, which is one number per time: state each "
+                               "component of %s apart (component: x, ...)"
+                               % (condition["variable"], condition.get("part") or "its region", condition["variable"]))
+        forms = {where[0]: {"series": condition["series"]}}
+    elif isinstance(value, dict):
+        forms = {c: {"value": value[c]} for c in where if c in value}
     elif value is not None and len(where) == 1:
-        values = {where[0]: value}
+        forms = {where[0]: {"value": value}}
     else:
-        values = {}
-    if set(values) != set(where):
-        raise RealizeError("the state of %s on %s has value %r: the shallow-water realizer reads one number per "
+        forms = {}
+    if set(forms) != set(where):
+        raise RealizeError("the state of %s on %s has value %r: the shallow-water realizer reads one value per "
                            "component it acts on (%s)" % (condition["variable"], condition.get("part") or "its region",
                                                         condition.get("value"), ", ".join(where)))
     out = {}
-    for name, v in values.items():
+    for name, form in forms.items():
         try:
-            number = float(v)
+            out[name] = float(form["value"]) if "value" in form else DB.scalar_function(form)
         except (TypeError, ValueError):
-            raise RealizeError("the state of %s on %s is %r, which is not a number (the shallow-water realizer "
-                               "imposes constants)" % (name, condition.get("part") or "its region", v)) from None
-        out[name] = number
+            try:
+                out[name] = DB.scalar_function(form, what="the state of %s on %s" % (
+                    name, condition.get("part") or "its region"))
+            except DB.BoundaryValueError as exc:
+                raise RealizeError(str(exc)) from None
     return out
 
 
 def _state_function(variable, states):
-    """SWFlow's Dirichlet function ``(x, flag) -> None | (x, t) -> value`` of one variable: the number of the first
-    state of ``variable`` that holds at the boundary node, else None (no data there)."""
+    """SWFlow's Dirichlet function ``(x, flag) -> None | (x, t) -> value`` of one variable: the value of the first
+    state of ``variable`` that holds at the boundary node (a number, or the state's function of x and t), else None (no
+    data there). A state stated weak is returned as a weak face (:mod:`proteus.BoundaryKinds`: the ghost-state flux of
+    the scheme), and the function is then declared, each state as its kind; a variable with no weak state is the plain
+    function it always was."""
     mine = [st for st in states if st["field"] == variable]
+    weak = any(st.get("kind") == "weak" for st in mine)
 
     def dirichlet(x, flag):
         for st in mine:
             if st["holds"](x, flag):
                 value = st["value"]
-                return lambda x, t: value
+                g = value if callable(value) else (lambda x, t: value)
+                if weak:
+                    return kbk.weak(g) if st["kind"] == "weak" else kbk.strong(g)
+                return g
         return None
-    return dirichlet
+    return kbk.declare(dirichlet) if weak else dirichlet
 
 
 def auxiliary_states(states):
@@ -1272,7 +1295,9 @@ def auxiliary_states(states):
     out = []
     for st in states:
         if st["field"] == "water_height":
-            out.append(dict(st, field="h_times_eta", value=st["value"] ** 2, what="h eta = (%s)^2" % st["what"]))
+            value = st["value"]
+            squared = (lambda x, t, g=value: g(x, t) ** 2) if callable(value) else value ** 2
+            out.append(dict(st, field="h_times_eta", value=squared, what="h eta = (%s)^2" % st["what"]))
             out.append(dict(st, field="h_times_w", value=0.0, what="h w = 0 where %s" % st["what"]))
         elif st["field"] == "x_mom":
             out.append(dict(st, field="h_times_beta", what="h beta, as %s" % st["what"]))
@@ -1280,15 +1305,19 @@ def auxiliary_states(states):
 
 
 def shallow_water_boundary(split):
-    """SWFlow's boundary data for the closed conditions. Data only: ``{"name", "reflectingBCs", "states"}``.
+    """SWFlow's boundary data for the closed conditions. Data only: ``{"name", "reflectingBCs", "states"}`` and, for a
+    treatment on parts of the boundary, ``"walls"``.
 
-    * The boundary treatment of the whole boundary (an entry of the table's SHALLOW_WATER_BOUNDARY: the walls, the
-      outflow), from the conditions that are not states; it may be ``excluding`` the parts the states hold on, and
-      holds nowhere else but on the whole boundary (refused otherwise). With states and no treatment the rest of the
-      boundary is free: the outflow's ``reflectingBCs`` off.
+    * The boundary treatment (an entry of the table's SHALLOW_WATER_BOUNDARY: the walls, the outflow), from the
+      conditions that are not states. On the whole boundary (∂Ω, less the parts the states hold on, ``excluding``) it is
+      one switch: SWFlow's ``reflectingBCs``. A treatment on parts (each region its own: walls here, an open end
+      there; ymf's ``where``) is SWFlow's ``walls`` function of the node coordinates, the nodes where a wall holds
+      (``"walls"``: a function of the coordinates; the other boundary nodes are open), with ``reflectingBCs`` off.
+      With states and no treatment the rest of the boundary is free: the outflow's ``reflectingBCs`` off.
     * Each state (a Dirichlet condition on the depth or on a discharge component) as the SWFlow variable it sets, its
-      number and where it holds (:func:`_holds`: its region, ``part`` and ``excluding``): ymf's round 7 words. Where
-      two states of one variable both hold, the first stated wins."""
+      value (a number, a function of x and t, a series), how it is imposed (``kind``: strong, or weak, the ghost-state
+      flux of the scheme) and where it holds (:func:`_holds`: its region, ``part`` and ``excluding``): ymf's round 7
+      words. Where two states of one variable both hold, the first stated wins."""
     (sub,) = split["subproblems"]
     conditions = sub.get("boundary_conditions") or []
     unknowns = sub["unknowns"]
@@ -1304,9 +1333,9 @@ def shallow_water_boundary(split):
     for c in conditions:
         (states if _is_state(c, unknowns) else treatment).append(c)
     for c in states:
-        if c.get("kind", "strong") != "strong":
-            raise RealizeError("SWFlow imposes a state strongly (at the boundary nodes); the state of %s is %s"
-                               % (c["variable"], c["kind"]))
+        if c.get("kind", "strong") not in ("strong", "weak"):
+            raise RealizeError("SWFlow imposes a state strongly (at the boundary nodes) or weakly (a ghost-state "
+                               "flux); the state of %s is %s" % (c["variable"], c["kind"]))
     for c in treatment:
         # a wall or an outflow is SWFlow's boundary flux (weak by construction, whatever kind the spec states): it
         # takes no Nitsche penalty and no form, which are a weak Dirichlet condition's words
@@ -1315,27 +1344,39 @@ def shallow_water_boundary(split):
                 raise RealizeError("the boundary treatment of %s is imposed weakly with a stated %s (%s: %r): SWFlow's "
                                    "wall and outflow fluxes have no %s to set; leave it out"
                                    % (c["variable"], word, word, c[word], word))
-    for c in treatment:
-        if c.get("where") is not None or c.get("part") is not None:
-            raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary (∂Ω): "
-                               "a wall or an outflow holds on the boundary less the parts a state is stated on "
-                               "(excluding), not on a part")
-    if any(c.get("flags") is not None for c in treatment):
+    # a treatment holds on the whole boundary, or on parts of it (a region by position, its own ``where``)
+    partial = [c for c in treatment if c.get("where") is not None or c.get("part") is not None]
+    whole = [c for c in treatment if c not in partial]
+    if partial and whole:
+        raise RealizeError("the boundary treatments of the shallow-water realizer are all on the whole boundary (one "
+                           "wall or outflow set on ∂Ω, less the states' parts) or all on parts of it (a region each, "
+                           "by position): both are stated")
+    if any(c.get("part") is not None for c in partial):
+        raise RealizeError("the shallow-water realizer takes a boundary treatment on a region by position (a wall "
+                           "region and an open region), not on a ``part`` of a region")
+    if partial and any(c.get("flags") is not None for c in partial):
+        raise RealizeError("a treatment on part of a stored mesh's boundary is the mesh's own flags (SWFlow reflects "
+                           "the nodes flagged 99): the shallow-water realizer takes a treatment on parts of a boundary "
+                           "by position (domain: box)")
+    if any(c.get("flags") is not None for c in whole):
         # SWFlow's treatment is one switch for the whole boundary (reflectingBCs): the treatment's tags and the tags a
         # state is stated on (a region of tags, with no `part` of its own) between them cover every tag of the mesh
         tags = {int(v) for v in (region or {}).get("boundary_tags", {}).values()}
         stated = {int(f) for c in states if c.get("flags") is not None and c.get("part") is None
                   and c.get("where") is None for f in c["flags"]}
-        if any(not tags <= ({int(f) for f in c["flags"]} | stated) for c in treatment if c.get("flags") is not None):
+        if any(not tags <= ({int(f) for f in c["flags"]} | stated) for c in whole if c.get("flags") is not None):
             raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary: "
                                "name every boundary tag of the mesh (%s) in each condition's region, or state "
                                "the rest" % ", ".join(sorted(map(str, tags))))
     stated = {c["part"] for c in states if c.get("part") is not None}
-    for c in treatment:
+    for c in whole:
         loose = [code for code in c.get("excluding") or [] if code not in stated]
         if loose:
             raise RealizeError("a boundary treatment excludes %s, where no state is stated" % ", ".join(loose))
-    if treatment:
+    walls = None
+    if partial:
+        boundary, walls = _treatment_on_parts(partial, tol, states, lower, upper)
+    elif treatment:
         signature = _signature(treatment)
         boundary = next((b for b in table.SHALLOW_WATER_BOUNDARY if _matches(b["signature"], signature)), None)
         if boundary is None:
@@ -1348,6 +1389,8 @@ def shallow_water_boundary(split):
     else:
         raise RealizeError("the boundary conditions are none SWFlow imposes; the table knows %s"
                            % ", ".join(b["name"] for b in table.SHALLOW_WATER_BOUNDARY))
+    if walls is not None:
+        boundary["walls"] = walls
     depth = [u for u, comps in unknowns.items() if len(comps) == 1]
     discharge = [u for u, comps in unknowns.items() if len(comps) > 1]
     if depth and discharge:
@@ -1356,14 +1399,55 @@ def shallow_water_boundary(split):
         variable_of = {}
     boundary["states"] = []
     for c in states:
-        for name, number in _state_fields(c, unknowns).items():
+        for name, value in _state_fields(c, unknowns).items():
             if name not in variable_of:
                 raise RealizeError("%s: SWFlow solves a depth and a discharge; the sub-problem's unknowns are %s"
                                    % (sub.get("name", "?"), sorted(unknowns)))
-            boundary["states"].append({"field": variable_of[name], "value": number, "holds": _holds(c, 2, tol),
-                                       "what": "%s = %r%s" % (name, number, "" if c.get("part") is None else
-                                                              " on %s" % c["part"])})
+            shown = "a function of x and t" if callable(value) else repr(value)
+            boundary["states"].append({"field": variable_of[name], "value": value, "holds": _holds(c, 2, tol),
+                                       "kind": c.get("kind", "strong"),
+                                       "what": "%s = %s%s%s" % (name, shown, "" if c.get("part") is None else
+                                                                " on %s" % c["part"],
+                                                                " (weak)" if c.get("kind") == "weak" else "")})
     return boundary
+
+
+def _treatment_on_parts(conditions, tol, states, lower, upper):
+    """(the boundary entry, SWFlow's ``walls`` function) of a boundary treatment stated on regions by position: each
+    region's conditions are one table entry (a wall, an outflow), the nodes where a wall region holds are the walls
+    (``walls(X)`` over the coordinate arrays ``[x, y]``: the scheme's ``wall_function``) and the rest are open. Walls
+    everywhere would be the whole-boundary switch, and the scheme reads the function only for walls integrated by
+    parts. The regions and the states must cover the boundary: a stretch with no condition is refused, not left open
+    (sampled along each side of the box, ``lower`` to ``upper``)."""
+    groups = {}
+    for c in conditions:
+        groups.setdefault(c["region"], []).append(c)
+    walls, names = [], []
+    for name, members in groups.items():
+        signature = _signature(members)
+        entry = next((b for b in table.SHALLOW_WATER_BOUNDARY if _matches(b["signature"], signature)), None)
+        if entry is None:
+            raise RealizeError("the boundary conditions %s of %s are none SWFlow imposes; the table knows %s"
+                               % (sorted(map(str, signature)), name,
+                                  ", ".join(b["name"] for b in table.SHALLOW_WATER_BOUNDARY)))
+        names.append("%s on %s" % (entry["name"], name))
+        if entry["reflectingBCs"]:
+            walls.append(_holds(members[0], 2, tol))
+    holds = [_holds(c, 2, tol) for c in conditions + states]
+    n = 64
+    for side in range(4):
+        for k in range(n + 1):
+            f = k / float(n)
+            point = [(lower[0] + f * (upper[0] - lower[0]), lower[1]), (upper[0], lower[1] + f * (upper[1] - lower[1])),
+                     (upper[0] - f * (upper[0] - lower[0]), upper[1]), (lower[0], upper[1] - f * (upper[1] - lower[1]))][side]
+            if not any(h(point) for h in holds):
+                raise RealizeError("the boundary at (%g, %g) is in no region a wall, an open end or a state is stated "
+                                   "on: state it (the shallow-water realizer does not leave a stretch of the boundary "
+                                   "without a condition)" % point)
+
+    def is_wall(X):
+        return numpy.array([any(h((float(x), float(y))) for h in walls) for x, y in zip(*X)], dtype=bool)
+    return {"name": ", ".join(names), "reflectingBCs": False}, (is_wall if walls else None)
 
 
 def check_run_words(entry, found):
@@ -1499,6 +1583,13 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_f
         physical[key] = _shallow_water_value(doc, _by_role(doc, role), dim)
     bathymetry = _OfPoint(_coefficient_code(doc, _by_role(doc, table.SHALLOW_WATER_BED_ROLE), dim), dim)
 
+    conditions = {v: _state_function(v, states) for v in variables}
+    if boundary.get("walls") is not None:
+        # SWFlow's ``walls`` function marks the wall nodes of the integrated-by-parts walls; the other boundary nodes are open
+        if int(model.coefficients.get("INTEGRATE_BY_PARTS_WALLS", 1)) == 0:
+            raise RealizeError("walls on parts of the boundary (%s) are the scheme's wall function, which it reads for "
+                               "walls integrated by parts only: INTEGRATE_BY_PARTS_WALLS is 0" % boundary["name"])
+        conditions["walls"] = boundary["walls"]
     check_run_words(entry, found)
     partition = _partition_type(entry, domain)
     problem = SWF.SWFlowProblem(
@@ -1506,7 +1597,7 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_f
         outputStepping=SWF.OutputStepping(final_time, dt_output=final_time / outputs,
                                           **({"dt_init": found.system["dt_init"]} if "dt_init" in found.system else {})),
         structured=structured, he=he, nnx=nnx, nny=nny, domain=domain, initialConditions=initial,
-        boundaryConditions={v: _state_function(v, states) for v in variables},
+        boundaryConditions=conditions,
         reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry, genMesh=stored is None,
         analyticalSolution=exact)
     for flag in table.SHALLOW_WATER_PHYSICAL_FLAGS:

@@ -1,0 +1,9 @@
+# box_inflow.ymf with the inflow's state imposed weakly (the scheme's ghost-state flux), C5 R2. test_dispatch_bc.py runs
+# it against bc_box_flow.py weak=1.
+extends: box_inflow.ymf
+
+model:
+  strong_form:
+    boundary_conditions:
+      - {region: all, part: "x = 0", variable: h, type: dirichlet, value: 1.0, units: m, imposed: weak}
+      - {region: all, part: "x = 0", variable: q, type: dirichlet, formula: "(1.5, 0)", imposed: weak}

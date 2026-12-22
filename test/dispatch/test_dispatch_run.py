@@ -594,15 +594,24 @@ def test_what_the_realizer_cannot_impose_on_a_shallow_water_boundary_is_refused(
     def refused(entries, text):
         with pytest.raises(RealizeError, match=text):
             _boundary_of(entries, split)
-    refused([dict(state, value="sin(t)")], "not a number")
-    refused([dict(state, kind="weak")], "strongly")
-    refused([dict(state, value=None)], "one number per component")
+    refused([dict(state, value="sin(t)")], "reads sin")          # the names of x, y, t and numpy: not a function of ymf's
+    refused([dict(state, kind="none")], "strongly")
+    refused([dict(state, value=None)], "one value per component")
     refused([dict(state, trace={"of": "q", "via": "other", "at": "previous_step"})], "trace of another sub-problem")
     refused([], "none SWFlow imposes")
     wall = {"region": "all", "variable": "q", "type": "neumann", "components": ["q_0", "q_1"], "where": None,
             "value": {"q_0": "0.0", "q_1": "0.0"}}
-    refused([state, dict(wall, part="(abs(x) <= tol)")], "one boundary treatment on the whole boundary")
-    refused([state, dict(wall, where="x > 1")], "one boundary treatment on the whole boundary")
+    refused([state, dict(wall, part="(abs(x) <= tol)")], "not on a ``part``")
+    # a wall on a region by position is SWFlow's walls function (C5 R2); with one stated on the whole boundary too, it is refused
+    parts = [{"region": "w", "variable": "q", "type": "dirichlet", "component": "normal", "components": ["q_0", "q_1"],
+              "where": "x > 1", "value": "0.0"},
+             {"region": "w", "variable": "q", "type": "neumann", "component": "tangential",
+              "components": ["q_0", "q_1"], "where": "x > 1", "value": "0.0"}]
+    open_end = dict(wall, region="o", where="x <= 1")
+    held = _boundary_of([state] + parts + [open_end], split)
+    assert held["name"] == "wall on w, outflow on o" and held["walls"]([[0.0, 2.0], [0.0, 0.0]]).tolist() == [False, True]
+    refused([state] + parts + [wall], "both are stated")
+    refused([state] + parts, "in no region a wall, an open end or a state")
     refused([dict(state, component="z", components=None)], "no z component")
 
 

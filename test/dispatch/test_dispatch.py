@@ -881,9 +881,10 @@ def test_SWFlow_open_boundaries_are_reflectingBCs_off_and_a_mixed_boundary_is_re
         ("outflow", [("water_height", 0.5)])
     assert boundary["states"][0]["holds"]((25.0, 3.0), None) and not boundary["states"][0]["holds"]((0.0, 3.0), None)
     precheck(doc, dispatch(doc, "convex_limited"), split, ranks=1)
-    # a boundary treatment on part of the boundary (a wall or an outflow on a region that is not all of it) is not
+    # a boundary treatment on part of the boundary (a wall or an outflow on a region that is not all of it) is realized
+    # (C5 R2) when the regions and the states cover the boundary, and refused where a stretch has no condition
     strong["boundary_sets"] = [{"region": "right", "set": "outflow"}]
     strong["boundary_conditions"] = []
     split = split_problem(doc, "convex_limited")
-    with pytest.raises(RealizeError, match="none SWFlow imposes|one boundary treatment"):
+    with pytest.raises(RealizeError, match="in no region a wall, an open end or a state"):
         precheck(doc, dispatch(doc, "convex_limited"), split, ranks=1)
