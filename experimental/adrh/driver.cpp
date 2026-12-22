@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include <type_traits>
+#include <deque>
 #include "coefficients.h"
 #include "boundary.h"
 #include "engine.h"
@@ -49,13 +50,21 @@ inline bool isF64(const py::array &a) { return a.dtype().kind() == 'f' && a.item
 inline bool isI32(const py::array &a) { return a.dtype().kind() == 'i' && a.itemsize() == 4; }
 
 // ---- argument access --------------------------------------------------------------------------------------------------------
-// An index array of either width (proteus's mesh and CSR index types are 32 or 64 bits wide).
-struct Idx
+// An index array read as the call's index type Idx, a template parameter of the whole driver (C26: 64-bit indices). proteus's mesh
+// and CSR index arrays are 32 or 64 bits wide (PETSc's PetscInt either); the driver is instantiated for Idx = int32_t and int64_t.
+// A call whose index arrays are all int32 runs with int32_t; a call with any int64 index array runs with int64_t, its int32 arrays
+// widened once per call (Args::idx). Element, face and node counters are Idx too, so offsets are computed in the index type.
+template <class Idx>
+struct IndexArray
 {
-  const void *p = nullptr;
-  bool wide = false;
-  inline long operator[](std::size_t i) const { return wide ? (long)static_cast<const std::int64_t *>(p)[i] : (long)static_cast<const std::int32_t *>(p)[i]; }
+  const Idx *p = nullptr;
+  inline Idx operator[](std::size_t i) const { return p[i]; }
 };
+
+// the index arrays a call may carry; one int64 among them makes the call's Idx int64_t
+const char *const kIndexKeys[] = {"mesh_l2g", "u_l2g", "r_l2g", "csrRowIndeces_u_u", "csrColumnOffsets_u_u", "csrColumnOffsets_eb_u_u",
+                                  "exteriorElementBoundariesArray", "elementBoundaryElementsArray",
+                                  "elementBoundaryLocalElementBoundariesArray"};
 
 class Args
 {
@@ -124,16 +133,36 @@ class Args
       throw std::invalid_argument(std::string("'") + key + "' must be a C-contiguous int32 array");
     return static_cast<const int *>(a.data());
   }
-  Idx idx(const char *key) const
+  // the width in bytes of an index array (4 or 8), 0 when the call has no such array
+  int width(const char *key) const
   {
+    if (!has(key)) return 0;
+    py::object o = raw(key);
+    if (!py::isinstance<py::array>(o)) return 0;
+    py::array a = py::reinterpret_borrow<py::array>(o);
+    return a.dtype().kind() == 'i' ? (int)a.itemsize() : 0;
+  }
+  template <class Idx>
+  IndexArray<Idx> idx(const char *key) const
+  {
+    static_assert(std::is_same_v<Idx, std::int32_t> || std::is_same_v<Idx, std::int64_t>, "the index type is int32_t or int64_t");
     py::object o = raw(key);
     py::array a = py::reinterpret_borrow<py::array>(o);
     if (!py::isinstance<py::array>(o) || !(a.flags() & py::array::c_style)) throw std::invalid_argument(std::string("'") + key + "' must be a C-contiguous index array");
-    Idx r;
-    r.p = a.data();
-    if (isI32(a)) r.wide = false;
-    else if (a.dtype().kind() == 'i' && a.itemsize() == 8) r.wide = true;
-    else throw std::invalid_argument(std::string("'") + key + "' must be int32 or int64");
+    const bool i32 = isI32(a), i64 = a.dtype().kind() == 'i' && a.itemsize() == 8;
+    if (!i32 && !i64) throw std::invalid_argument(std::string("'") + key + "' must be int32 or int64");
+    IndexArray<Idx> r;
+    if ((sizeof(Idx) == 8) == i64)
+      r.p = static_cast<const Idx *>(a.data());
+    else if (sizeof(Idx) == 8)
+    {
+      // an int32 array in a 64-bit call: widened once, kept for the call
+      const auto *src = static_cast<const std::int32_t *>(a.data());
+      widened_.emplace_back(src, src + a.size());
+      r.p = reinterpret_cast<const Idx *>(widened_.back().data());
+    }
+    else
+      throw std::invalid_argument(std::string("'") + key + "' is int64 in a call the driver runs with 32-bit indices");
     return r;
   }
   double scalar(const char *key) const { return raw(key).cast<double>(); }
@@ -143,34 +172,36 @@ class Args
  private:
   py::object d_;
   bool typed_;
+  mutable std::deque<std::vector<std::int64_t>> widened_;   // int32 index arrays widened for a 64-bit call (stable addresses)
 };
 
 // ---- what every model's call shares -----------------------------------------------------------------------------------------
-template <class S>
+template <class S, class Idx>
 struct Call
 {
   static constexpr int nS = S::nS, nD = S::nDOF;
   Args A;
   bool jacobian;
-  int nE, nQ, nQf = 0, nExt = 0;
-  Idx mesh_l2g, u_l2g, r_l2g;
+  Idx nE, nExt = 0;
+  int nQ, nQf = 0;
+  IndexArray<Idx> mesh_l2g, u_l2g, r_l2g;
   double *mesh_dof, *u_dof, *dV_ref;
   std::vector<double> qp;                       // (nQ, nS): the points in reference coordinates
   std::vector<double> psi;                      // (nQ, nD): the P1 basis at the points (u_trial_ref)
   const double *dS_ref = nullptr, *xi = nullptr;
-  Idx extFaces, faceElements, faceLocal;
+  IndexArray<Idx> extFaces, faceElements, faceLocal;
   double *R = nullptr, *G = nullptr;
-  Idx csrRows, csrCols, csrColsEb;
+  IndexArray<Idx> csrRows, csrCols, csrColsEb;
 
   Call(py::object d, bool jac) : A(std::move(d)), jacobian(jac)
   {
     std::vector<py::ssize_t> sh;
-    mesh_l2g = A.idx("mesh_l2g");
+    mesh_l2g = A.template idx<Idx>("mesh_l2g");
     py::object l2gObj = A.raw("mesh_l2g");
-    nE = (int)py::reinterpret_borrow<py::array>(l2gObj).shape(0);
+    nE = (Idx)py::reinterpret_borrow<py::array>(l2gObj).shape(0);
     if ((int)py::reinterpret_borrow<py::array>(l2gObj).shape(1) != nD) throw std::invalid_argument("mesh_l2g: not a P1 element of this dimension");
-    u_l2g = A.has("u_l2g") ? A.idx("u_l2g") : mesh_l2g;
-    r_l2g = A.has("r_l2g") ? A.idx("r_l2g") : mesh_l2g;
+    u_l2g = A.has("u_l2g") ? A.template idx<Idx>("u_l2g") : mesh_l2g;
+    r_l2g = A.has("r_l2g") ? A.template idx<Idx>("r_l2g") : mesh_l2g;
     mesh_dof = A.d("mesh_dof");
     u_dof = A.d("u_dof");
     dV_ref = A.d("dV_ref", &sh);
@@ -203,8 +234,8 @@ struct Call
     if (jacobian)
     {
       G = A.d("globalJacobian");
-      csrRows = A.idx("csrRowIndeces_u_u");
-      csrCols = A.idx("csrColumnOffsets_u_u");
+      csrRows = A.template idx<Idx>("csrRowIndeces_u_u");
+      csrCols = A.template idx<Idx>("csrColumnOffsets_u_u");
     }
     else
       R = A.d("globalResidual");
@@ -213,10 +244,10 @@ struct Call
   // exterior faces: the faces' own arrays are indexed by the exterior counter i, the mesh's by the global face number
   void faces()
   {
-    nExt = (int)A.iscalar("nExteriorElementBoundaries_global");
-    extFaces = A.idx("exteriorElementBoundariesArray");
-    faceElements = A.idx("elementBoundaryElementsArray");
-    faceLocal = A.idx("elementBoundaryLocalElementBoundariesArray");
+    nExt = (Idx)A.iscalar("nExteriorElementBoundaries_global");
+    extFaces = A.template idx<Idx>("exteriorElementBoundariesArray");
+    faceElements = A.template idx<Idx>("elementBoundaryElementsArray");
+    faceLocal = A.template idx<Idx>("elementBoundaryLocalElementBoundariesArray");
     std::vector<py::ssize_t> sh;
     xi = A.d("u_trial_trace_ref", &sh);       // (nD, nQf, nD): barycentric; the reference coordinates are columns 1..nS
     nQf = (int)sh[1];
@@ -225,37 +256,37 @@ struct Call
     for (int k = 0; k < nD; ++k)
       for (int q = 0; q < nQf; ++q)
         for (int I = 0; I < nS; ++I) xiRef[(k * nQf + q) * nS + I] = xi[(k * nQf + q) * nD + 1 + I];
-    if (jacobian) csrColsEb = A.idx("csrColumnOffsets_eb_u_u");
+    if (jacobian) csrColsEb = A.template idx<Idx>("csrColumnOffsets_eb_u_u");
   }
   std::vector<double> xiRef;                     // (nD faces, nQf, nS)
 
-  void gatherElement(int e, double *X, double *ue) const
+  void gatherElement(Idx e, double *X, double *ue) const
   {
     for (int j = 0; j < nD; ++j)
     {
-      const long node = mesh_l2g[(std::size_t)e * nD + j];
-      for (int c = 0; c < 3; ++c) X[j * 3 + c] = mesh_dof[node * 3 + c];
+      const Idx node = mesh_l2g[(std::size_t)e * nD + j];
+      for (int c = 0; c < 3; ++c) X[j * 3 + c] = mesh_dof[(std::size_t)node * 3 + c];
       ue[j] = u_dof[u_l2g[(std::size_t)e * nD + j]];
     }
   }
-  void scatterR(int e, const double *Re) const
+  void scatterR(Idx e, const double *Re) const
   {
     for (int a = 0; a < nD; ++a) R[r_l2g[(std::size_t)e * nD + a]] += Re[a];
   }
-  void scatterJ(int e, const double *Je) const
+  void scatterJ(Idx e, const double *Je) const
   {
     for (int a = 0; a < nD; ++a)
     {
-      const long row = csrRows[(std::size_t)e * nD + a];
+      const std::ptrdiff_t row = csrRows[(std::size_t)e * nD + a];
       for (int b = 0; b < nD; ++b) G[row + csrCols[((std::size_t)e * nD + a) * nD + b]] += Je[a * nD + b];
     }
   }
   // the face block of side 0: csrColumnOffsets_eb_u_u (nFaces, 2, 2, nD, nD)[ebN, 0, 0]
-  void scatterJFace(int e, long ebN, const double *Jf) const
+  void scatterJFace(Idx e, Idx ebN, const double *Jf) const
   {
     for (int a = 0; a < nD; ++a)
     {
-      const long row = csrRows[(std::size_t)e * nD + a];
+      const std::ptrdiff_t row = csrRows[(std::size_t)e * nD + a];
       for (int b = 0; b < nD; ++b) G[row + csrColsEb[(std::size_t)ebN * 4 * nD * nD + (std::size_t)a * nD + b]] += Jf[a * nD + b];
     }
   }
@@ -275,15 +306,15 @@ struct Call
 };
 
 // q_dV = |det J| dV_ref at every point; q_dV_last's sentinel (<= -100 until the first call) is initialised to it (VOF.h, NCLS.h)
-template <class S>
-void writeVolumes(Call<S> &c, bool withLast)
+template <class S, class Idx>
+void writeVolumes(Call<S, Idx> &c, bool withLast)
 {
   if (!c.A.has("q_dV")) return;
   double *dV = c.A.d("q_dV");
   double *last = withLast && c.A.has("q_dV_last") ? c.A.d("q_dV_last") : nullptr;
   constexpr int nD = S::nDOF;
   double X[nD * 3], ue[nD];
-  for (int e = 0; e < c.nE; ++e)
+  for (Idx e = 0; e < c.nE; ++e)
   {
     c.gatherElement(e, X, ue);
     const double det = c.detJ(X);
@@ -305,14 +336,14 @@ bool allOnes(const double *a, std::size_t n)
 }
 
 // ---- VOF and NCLS: the scalar SUPG element template, the functor's face kernel ------------------------------------------------
-template <class C, class S, bool jac>
+template <class C, class S, bool jac, class Idx>
 void scalarModel(bool ncls, py::object dObj, const double *aLast, double *aOut)
 {
   constexpr int nS = S::nS, nD = S::nDOF, nF = C::nFields;
   // fields = the velocity (nS), then the porosity when the functor reads one
   constexpr bool porous = (nF == nS + 1);
   static_assert(nF == nS || nF == nS + 1, "a level-set transport functor reads the velocity and at most a porosity");
-  Call<S> c(std::move(dObj), jac);
+  Call<S, Idx> c(std::move(dObj), jac);
   c.faces();                 // the Jacobian's face blocks need the face maps too
   const double alpha = c.A.scalar("alphaBDF");
   const adrh::SUPGParameters P = C::supgParameters(alpha, false);
@@ -334,7 +365,8 @@ void scalarModel(bool ncls, py::object dObj, const double *aLast, double *aOut)
   std::vector<double> fld((std::size_t)nQ * nF), ndS(nQ), cflS(nQ);
   double X[nD * 3], ue[nD], Re[nD], Je[nD * nD];
   // the exterior faces' arrays
-  const int nExt = c.nExt, nQf = c.nQf;
+  const Idx nExt = c.nExt;
+  const int nQf = c.nQf;
   const double *ebV = c.A.dv("ebqe_velocity_ext", ebVS);
   const double *ebTheta = porous ? c.A.d("ebqe_porosity_ext") : nullptr;
   const int *isD = c.A.i32("isDOFBoundary_u");
@@ -355,7 +387,7 @@ void scalarModel(bool ncls, py::object dObj, const double *aLast, double *aOut)
   double *qdH = (jac || !ncls) ? nullptr : c.A.dv("q_dH", qdHS);
   double *locator = (jac || !ncls) ? nullptr : c.A.d("interface_locator");
 
-  for (int e = 0; e < c.nE; ++e)
+  for (Idx e = 0; e < c.nE; ++e)
   {
     c.gatherElement(e, X, ue);
     for (int q = 0; q < nQ; ++q)
@@ -400,10 +432,11 @@ void scalarModel(bool ncls, py::object dObj, const double *aLast, double *aOut)
   // the exterior faces, after every element (the order of the numpy layers' scatters)
   std::vector<double> ffld((std::size_t)nQf * nF), fU(nQf), fG((std::size_t)nQf * nS), fFlux(nQf);
   double Rf[nD], Jf[nD * nD];
-  for (int i = 0; i < nExt; ++i)
+  for (Idx i = 0; i < nExt; ++i)
   {
-    const long ebN = c.extFaces[i];
-    const int e = (int)c.faceElements[(std::size_t)ebN * 2], k = (int)c.faceLocal[(std::size_t)ebN * 2];
+    const Idx ebN = c.extFaces[i];
+    const Idx e = c.faceElements[(std::size_t)ebN * 2];
+      const int k = (int)c.faceLocal[(std::size_t)ebN * 2];
     c.gatherElement(e, X, ue);
     for (int q = 0; q < nQf; ++q)
     {
@@ -447,12 +480,12 @@ void scalarModel(bool ncls, py::object dObj, const double *aLast, double *aOut)
 }
 
 // ---- RDLS: the SUPG template with the Hamiltonian S |grad u|, the interface pin, the trace faces ----------------------------------
-template <class C, class S, bool jac>
+template <class C, class S, bool jac, class Idx>
 void rdlsModel(py::object dObj, const double *aLast, int lastStride, double epsFact)
 {
   constexpr int nS = S::nS, nD = S::nDOF, nF = C::nFields;
   static_assert(nF == 3, "RDLS's functor reads (phi, h_phi, h_e)");
-  Call<S> c(std::move(dObj), jac);
+  Call<S, Idx> c(std::move(dObj), jac);
   if (!jac) c.faces();
   const adrh::SUPGParameters P = C::supgParameters(0.0, false);
   if (P.lag_tau && !aLast) throw std::invalid_argument("the functor lags tau: q_dH_last is an input");
@@ -474,7 +507,7 @@ void rdlsModel(py::object dObj, const double *aLast, int lastStride, double epsF
   double X[nD * 3], ue[nD], Re[nD], Je[nD * nD], uLastE[nD];
   const double *qdHlast = aLast;
   const int lastS = lastStride;
-  for (int e = 0; e < c.nE; ++e)
+  for (Idx e = 0; e < c.nE; ++e)
   {
     c.gatherElement(e, X, ue);
     for (int q = 0; q < nQ; ++q)
@@ -514,10 +547,11 @@ void rdlsModel(py::object dObj, const double *aLast, int lastStride, double epsF
     int enS;
     double *ebU = c.A.d("ebqe_u"), *ebN_ = c.A.dv("ebqe_n", enS);
     std::vector<double> fU(c.nQf), fG((std::size_t)c.nQf * nS);
-    for (int i = 0; i < c.nExt; ++i)
+    for (Idx i = 0; i < c.nExt; ++i)
     {
-      const long ebN = c.extFaces[i];
-      const int e = (int)c.faceElements[(std::size_t)ebN * 2], k = (int)c.faceLocal[(std::size_t)ebN * 2];
+      const Idx ebN = c.extFaces[i];
+      const Idx e = c.faceElements[(std::size_t)ebN * 2];
+      const int k = (int)c.faceLocal[(std::size_t)ebN * 2];
       c.gatherElement(e, X, ue);
       adrh::rdlsTraceFace<S>(X, ue, c.nQf, c.xiRef.data() + (std::size_t)k * c.nQf * nS, fU.data(), fG.data());
       for (int q = 0; q < c.nQf; ++q)
@@ -530,13 +564,13 @@ void rdlsModel(py::object dObj, const double *aLast, int lastStride, double epsF
 }
 
 // ---- MCorr: the Galerkin functor on the generic element kernel, the point outputs, the trace faces ----------------------------
-template <class C, class S, bool jac>
+template <class C, class S, bool jac, class Idx>
 void mcorrModel(py::object dObj)
 {
   constexpr int nS = S::nS, nD = S::nDOF, nF = C::nFields;
   constexpr bool porous = (nF == 4);
   static_assert(nF == 3 || nF == 4, "MCorr's plain functors read (phi, chi, [theta,] h)");
-  Call<S> c(std::move(dObj), jac);
+  Call<S, Idx> c(std::move(dObj), jac);
   if (!jac) c.faces();
   const int nQ = c.nQ;
   const double *qphi = c.A.d("q_phi"), *qH = c.A.d("q_H"), *nodeD = c.A.d("nodeDiametersArray");
@@ -551,7 +585,7 @@ void mcorrModel(py::object dObj)
   }
   std::vector<double> fld((std::size_t)nQ * nF);
   double X[nD * 3], ue[nD], Re[nD], Je[nD * nD];
-  for (int e = 0; e < c.nE; ++e)
+  for (Idx e = 0; e < c.nE; ++e)
   {
     c.gatherElement(e, X, ue);
     for (int q = 0; q < nQ; ++q)
@@ -601,10 +635,11 @@ void mcorrModel(py::object dObj)
     int enS;
     double *ebU = c.A.d("ebqe_u"), *ebN_ = c.A.dv("ebqe_n", enS);
     std::vector<double> fU(c.nQf), fG((std::size_t)c.nQf * nS);
-    for (int i = 0; i < c.nExt; ++i)
+    for (Idx i = 0; i < c.nExt; ++i)
     {
-      const long ebN = c.extFaces[i];
-      const int e = (int)c.faceElements[(std::size_t)ebN * 2], k = (int)c.faceLocal[(std::size_t)ebN * 2];
+      const Idx ebN = c.extFaces[i];
+      const Idx e = c.faceElements[(std::size_t)ebN * 2];
+      const int k = (int)c.faceLocal[(std::size_t)ebN * 2];
       c.gatherElement(e, X, ue);
       adrh::rdlsTraceFace<S>(X, ue, c.nQf, c.xiRef.data() + (std::size_t)k * c.nQf * nS, fU.data(), fG.data());
       for (int q = 0; q < c.nQf; ++q)
@@ -645,7 +680,7 @@ bool withPlainFunctor(const std::string &name, F &&f)
 template <class T, class = void> struct HasNFields : std::false_type {};
 template <class T> struct HasNFields<T, std::void_t<decltype(T::nFields)>> : std::true_type {};
 
-template <int nS>
+template <int nS, class Idx>
 void driveDim(const std::string &model, bool jac, const std::string &kernel, py::object d, const double *aLast, int lastStride, double *aOut, double epsFact)
 {
   using S = P1Simplex<nS>;
@@ -658,19 +693,19 @@ void driveDim(const std::string &model, bool jac, const std::string &kernel, py:
       if constexpr (galerkin)
       {
         if (model != "mcorr") throw std::invalid_argument("functor '" + kernel + "' is not a " + model + " functor");
-        if constexpr (C::nFields == 3 || C::nFields == 4) (jac ? mcorrModel<C, S, true>(d) : mcorrModel<C, S, false>(d));
+        if constexpr (C::nFields == 3 || C::nFields == 4) (jac ? mcorrModel<C, S, true, Idx>(d) : mcorrModel<C, S, false, Idx>(d));
         else throw std::invalid_argument("MCorr functor '" + kernel + "': unsupported fields");
       }
       else
       {
         if (model == "vof" || model == "ncls")
         {
-          if constexpr (C::nFields == nS || C::nFields == nS + 1) (jac ? scalarModel<C, S, true>(model == "ncls", d, aLast, aOut) : scalarModel<C, S, false>(model == "ncls", d, aLast, aOut));
+          if constexpr (C::nFields == nS || C::nFields == nS + 1) (jac ? scalarModel<C, S, true, Idx>(model == "ncls", d, aLast, aOut) : scalarModel<C, S, false, Idx>(model == "ncls", d, aLast, aOut));
           else throw std::invalid_argument("functor '" + kernel + "' is not a " + model + " functor");
         }
         else if (model == "rdls")
         {
-          if constexpr (C::nFields == 3) (jac ? rdlsModel<C, S, true>(d, aLast, lastStride, epsFact) : rdlsModel<C, S, false>(d, aLast, lastStride, epsFact));
+          if constexpr (C::nFields == 3) (jac ? rdlsModel<C, S, true, Idx>(d, aLast, lastStride, epsFact) : rdlsModel<C, S, false, Idx>(d, aLast, lastStride, epsFact));
           else throw std::invalid_argument("functor '" + kernel + "' is not an rdls functor");
         }
         else throw std::invalid_argument("model '" + model + "' has no SUPG driver");
@@ -710,9 +745,15 @@ void register_driver(py::module_ &m)
           Args A(d);
           aLast = A.dv("q_dH_last", lastStride);
         }
-        if (nd == 2) driveDim<2>(model, jacobian, kernel, d, aLast, lastStride, aOut, epsFact);
-        else if (nd == 3) driveDim<3>(model, jacobian, kernel, d, aLast, lastStride, aOut, epsFact);
-        else throw std::invalid_argument("nd must be 2 or 3");
+        // the index type: int64_t when any index array of the call is 64 bits wide, else int32_t
+        bool wide = false;
+        {
+          Args A(d);
+          for (const char *key : kIndexKeys) wide = wide || A.width(key) == 8;
+        }
+        if (nd != 2 && nd != 3) throw std::invalid_argument("nd must be 2 or 3");
+        if (wide) (nd == 2 ? driveDim<2, std::int64_t> : driveDim<3, std::int64_t>)(model, jacobian, kernel, d, aLast, lastStride, aOut, epsFact);
+        else (nd == 2 ? driveDim<2, std::int32_t> : driveDim<3, std::int32_t>)(model, jacobian, kernel, d, aLast, lastStride, aOut, epsFact);
       },
       py::arg("model"), py::arg("jacobian"), py::arg("kernel"), py::arg("nd"), py::arg("d"), py::arg("params") = py::dict());
 }

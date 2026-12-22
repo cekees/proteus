@@ -129,6 +129,8 @@ adrh_test(gen_rans2p3d_test adrh_gen rans2p3d_test.py)
 adrh_test(gen_engine_level_test adrh_gen engine_level_test.py)
 # VOF and NCLS answered by the C++ driver (driver.cpp) against proteus's kernels on the damBreak fixtures and against the numpy layer
 adrh_test(gen_engine_driver_test adrh_gen engine_driver_test.py)
+# the driver's index type (Idx: int32_t / int64_t, a template parameter): the same calls with 32-bit, 64-bit and mixed index arrays give the same bits
+adrh_test(gen_engine_driver_idx_test adrh_gen engine_driver_idx_test.py)
 if(tests_kokkos)
   # the Kokkos kernels reproduce the host kernels' bits (golden.py's inputs are fixed)
   adrh_test(kokkos_matches_host adrh_proto golden.py against adrh_kokkos)

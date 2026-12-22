@@ -217,7 +217,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCORRCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCORRCoefficients bindElement(Idx eN) const
     { MCORRCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCORRCoefficients bindPoint(int q) const
     { MCORRCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -245,7 +246,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCORRCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCORRCoefficients bindElement(Idx eN) const
     { MCORRCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCORRCoefficients bindPoint(int q) const
     { MCORRCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -417,7 +419,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN PorousMCORRCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN PorousMCORRCoefficients bindElement(Idx eN) const
     { PorousMCORRCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN PorousMCORRCoefficients bindPoint(int q) const
     { PorousMCORRCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -447,7 +450,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN PorousMCORRCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN PorousMCORRCoefficients bindElement(Idx eN) const
     { PorousMCORRCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN PorousMCORRCoefficients bindPoint(int q) const
     { PorousMCORRCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -2286,7 +2290,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrThetaCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrThetaCoefficients bindElement(Idx eN) const
     { MCorrThetaCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrThetaCoefficients bindPoint(int q) const
     { MCorrThetaCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -2314,7 +2319,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrThetaCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrThetaCoefficients bindElement(Idx eN) const
     { MCorrThetaCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrThetaCoefficients bindPoint(int q) const
     { MCorrThetaCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -2625,7 +2631,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrExactCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrExactCoefficients bindElement(Idx eN) const
     { MCorrExactCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrExactCoefficients bindPoint(int q) const
     { MCorrExactCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -2653,7 +2660,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrExactCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrExactCoefficients bindElement(Idx eN) const
     { MCorrExactCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrExactCoefficients bindPoint(int q) const
     { MCorrExactCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -2684,7 +2692,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrThetaExactCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrThetaExactCoefficients bindElement(Idx eN) const
     { MCorrThetaExactCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrThetaExactCoefficients bindPoint(int q) const
     { MCorrThetaExactCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -2712,7 +2721,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrThetaExactCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrThetaExactCoefficients bindElement(Idx eN) const
     { MCorrThetaExactCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrThetaExactCoefficients bindPoint(int q) const
     { MCorrThetaExactCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -3692,7 +3702,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrThetaSolidCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrThetaSolidCoefficients bindElement(Idx eN) const
     { MCorrThetaSolidCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrThetaSolidCoefficients bindPoint(int q) const
     { MCorrThetaSolidCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
@@ -3720,7 +3731,8 @@ namespace generated
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
     int nQ = 0;
     const double *fq = nullptr;       // this point's inputs, set by bindElement + bindPoint
-    ADRH_FN MCorrThetaSolidCoefficients bindElement(int eN) const
+    template <class Idx>   // the driver's index type (int32_t or int64_t): the element number of a mesh of any size
+    ADRH_FN MCorrThetaSolidCoefficients bindElement(Idx eN) const
     { MCorrThetaSolidCoefficients c = *this; c.fq = fields + (long)eN * nQ * nFields; return c; }
     ADRH_FN MCorrThetaSolidCoefficients bindPoint(int q) const
     { MCorrThetaSolidCoefficients c = *this; c.fq = fq + (long)q * nFields; return c; }
