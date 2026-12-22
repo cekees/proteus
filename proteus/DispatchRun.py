@@ -24,6 +24,7 @@ import warnings
 
 import numpy
 
+from proteus import DispatchBoundary as DB
 from proteus import DispatchTable as table
 from proteus.Dispatch import DispatchError, resolve
 from ymf import vocabulary as vocab
@@ -298,21 +299,28 @@ def _signature(conditions):
     return {(c["variable"], c["type"], c.get("component"), c.get("only"), _value_of(c)) for c in conditions}
 
 
-def _matches(pattern, have):
-    if len(pattern) != len(have):
+def _hit(p, h):
+    """Does the signature element ``h`` of a region's conditions satisfy the table's element ``p``? The variable, type
+    and ``only`` agree; the component agrees, or the table's is ``cartesian`` and the condition's is the whole vector or
+    one of x, y, z; the value agrees, or the table's is ``any``, or ``zero_vector`` and the condition's are all zero."""
+    if p[0] != h[0] or p[1] != h[1] or p[3] != h[3]:
         return False
-    for p in pattern:
-        hit = False
-        for h in have:
-            if p[:4] != h[:4]:
-                continue
-            if p[4] == "any" or p[4] == h[4] or (
-                    p[4] == "zero_vector" and isinstance(h[4], tuple) and all(v == 0.0 for v in h[4])):
-                hit = True
-                break
-        if not hit:
-            return False
-    return True
+    if p[2] != h[2] and not (p[2] == "cartesian" and h[2] in (None, "x", "y", "z")):
+        return False
+    return p[4] == "any" or p[4] == h[4] or (
+        p[4] == "zero_vector" and isinstance(h[4], tuple) and all(v == 0.0 for v in h[4]))
+
+
+def _matches(pattern, have, optional=(), repeat=False):
+    """Do a region's closed conditions (``have``, :func:`_signature`) say what a table entry's ``pattern`` does? Each
+    element of the pattern is satisfied by one of them and none is left over, except those ``optional`` elements
+    satisfy (a natural condition a spec may leave out). A ``repeat`` pattern may be satisfied by several conditions
+    (a velocity stated per component)."""
+    have = [h for h in have if not any(_hit(o, h) for o in optional)]
+    if repeat:
+        return all(any(_hit(p, h) for p in pattern) for h in have) and all(any(_hit(p, h) for h in have)
+                                                                            for p in pattern)
+    return len(pattern) == len(have) and all(any(_hit(p, h) for h in have) for p in pattern)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -628,12 +636,16 @@ def tank_sides(split):
             (region,) = regions
             have = [conditions[i] for i in sorted(active)]
             signature = _signature(have)
-            setter = next((s for s in table.TWO_PHASE_BOUNDARY_SETTERS if _matches(s["signature"], signature)), None)
+            setter = next((s for s in table.TWO_PHASE_BOUNDARY_SETTERS
+                           if _matches(s["signature"], signature, s.get("optional", ()), s.get("repeat", False))), None)
             if setter is None:
                 raise RealizeError("region %s (%s): no BC_RANS setter imposes its closed conditions %s; the table "
                                    "knows %s" % (region, where, sorted(map(str, signature)),
                                                  ", ".join(s["name"] for s in table.TWO_PHASE_BOUNDARY_SETTERS)))
             kwargs = {}
+            if setter.get("values"):
+                # the setter's value-carrying slots are the spec's: its value forms are the argument (DispatchBoundary)
+                kwargs["forms"] = DB.describe(have)
             for argument, (variable, kind, *path) in (setter.get("kwargs") or {}).items():
                 value = next(c for c in have if (c["variable"], c["type"]) == (variable, kind))
                 for key in (path[0] if path else "value").split("."):
@@ -711,7 +723,7 @@ def _tank(split, he, name, outdir, comm):
         _cut_tank2d(tank, sides)
     record = {}
     for side, (region, setter, kwargs, note) in sides.items():
-        getattr(tank.BC[side], setter)(**kwargs)
+        DB.apply(tank.BC[side], setter, kwargs, dim, {"h": he}, side)
         record[side] = {"region": region, "setter": setter, **({"kwargs": kwargs} if kwargs else {}),
                         **({"note": note} if note else {}),
                         **({"extent": list(sides.extent[side])} if side in sides.extent else {})}

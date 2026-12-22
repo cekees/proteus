@@ -544,6 +544,30 @@ TWO_PHASE_BOUNDARY_SETTERS = [
      "kwargs": {"vof_air": ("φ", "dirichlet", "indicator.value")},
      "note": "setAtmosphere sets no CLSVOF boundary data: the level set's inflow condition (sign 1, indicator "
              "value %(vof_air)s) is not imposed"},
+    # C5 R2. A closed no-slip wall: the velocity's Dirichlet data are zero (RANS2P applies a velocity datum by its
+    # Nitsche penalty); the advective fluxes of the pressure and the phase indicator are zero, which the setter sets.
+    {"name": "no_slip", "setter": "setNoSlip",
+     "signature": {("v", "dirichlet", None, None, "zero_vector")}},
+    # The setters below carry values: ``values`` says the setter runs for everything it fixes (zero advective fluxes,
+    # the tangential velocity, the turbulence placeholders) and the slots that carry a value take the spec's value form
+    # (a number, an expression of x, y, z and t, or a series; proteus.DispatchBoundary). ``optional`` conditions are
+    # natural ones the setter imposes itself and a spec may leave out; ``repeat``: a velocity may be stated per
+    # component. The k and ε data (kk, dd) are placeholders: no turbulence model is dispatched to read them.
+    #
+    # A velocity imposed at an inlet, whole or per Cartesian component, each a number, a formula or a series (a ramp
+    # ``U min(t / T, 1)`` is the setter's own); the flux of the pressure through the face is U . n.
+    {"name": "velocity_inlet", "setter": "setConstantInletVelocity", "values": True, "repeat": True,
+     "signature": {("v", "dirichlet", "cartesian", None, "any")}},
+    # A pressure imposed at an outlet, with the velocity's data zero and its normal diffusive flux zero (the setter's).
+    {"name": "pressure_outlet", "setter": "setConstantOutletPressure", "values": True,
+     "signature": {("p", "dirichlet", None, None, "any"), ("v", "dirichlet", None, None, "zero_vector")},
+     "optional": {("v", "neumann", "normal", None, 0.0)}},
+    # A pressure outlet whose pressure, level set and phase indicator are profiles of the depth: the tangential
+    # velocity is zero, the normal diffusive flux zero (the setter's).
+    {"name": "hydrostatic_pressure_outlet", "setter": "setHydrostaticPressureOutletWithDepth", "values": True,
+     "signature": {("p", "dirichlet", None, None, "any"), ("φ", "dirichlet", None, None, "any"),
+                   ("χ", "dirichlet", None, None, "any"), ("v", "dirichlet", "tangential", None, 0.0)},
+     "optional": {("v", "neumann", "normal", None, 0.0)}},
 ]
 
 #: the roles of the projection scheme's own variables (the pressure increment, the pressure spin-up): the spec states no
