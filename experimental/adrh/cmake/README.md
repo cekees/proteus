@@ -17,4 +17,11 @@ Kokkos is found through `ADRH_KOKKOS_PREFIX`, `CMAKE_PREFIX_PATH` or `$CONDA_PRE
 with a driver unless the CPU build is named: `kokkos=5.3.0=h36046c1_0` (build string of the CPU package).
 
 Cache variables of `package.cmake`: `ADRH_INSTALL_PYTHONDIR`, `ADRH_STAGE_DIR` (write the modules outside the source tree),
-`ADRH_INSTALL_HEADERS`. `mcorr.h` includes `proteus/equivalent_polynomials*.h`, so any source subset of the library carries them.
+`ADRH_INSTALL_HEADERS`.
+
+The library is self-contained: every quoted include of `experimental/adrh/*.{h,cpp}` names a file of that directory. `mcorr.h`'s moment fit
+uses proteus's `equivalent_polynomials` headers; they are vendored as byte-for-byte copies (`experimental/adrh/equivalent_polynomials.h`,
+`_coefficients.h`, `_coefficients_quad.h`, `_utils.h`), not moved, because proteus's own kernels (MCorr, RDLS, RANS2P, RANS3PF, the IFEM and
+cut-cell code) include them and proteus is the oracle the engine is checked against. `python cmake/check_sources.py` (run by `adrh.yml`) fails
+when a copy differs from proteus's or when a source includes a file outside the directory; `--sync` refreshes the copies. When the last
+legacy kernel that includes them is deleted (Phase 4), the copies here become the only ones.

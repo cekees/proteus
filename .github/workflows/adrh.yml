@@ -10,12 +10,14 @@ on:
     paths:
       - 'experimental/adrh/**'
       - 'proteus/Quadrature.py'
+      - 'proteus/equivalent_polynomials*.h'   # vendored in experimental/adrh (cmake/check_sources.py)
       - '.github/workflows/adrh.yml'
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - 'experimental/adrh/**'
       - 'proteus/Quadrature.py'
+      - 'proteus/equivalent_polynomials*.h'   # vendored in experimental/adrh (cmake/check_sources.py)
       - '.github/workflows/adrh.yml'
   # nightly device run (the gpu job below); the CPU job runs on pushes and pull requests
   schedule:
@@ -55,6 +57,8 @@ jobs:
         run: >
           conda install -y -c conda-forge --override-channels
           cmake ninja compilers pybind11 numpy scipy kokkos
+      - name: The library is self-contained and its vendored headers are proteus's
+        run: python experimental/adrh/cmake/check_sources.py
       - name: Configure
         working-directory: experimental/adrh
         run: >
