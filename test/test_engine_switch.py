@@ -1,7 +1,8 @@
 """The ``engine`` switch (proteus.EngineSwitch): default off, one choice per model, ``check`` against the legacy kernel.
 
-Without the engine module (``experimental/adrh/build.sh gen``, or CMake's ``adrh_gen``) the damBreak runs skip; the switch's own
-behaviour (defaults, validation, nothing patched while every choice is off) always runs.
+Without the engine module (``experimental/adrh/build.sh gen``, CMake's ``adrh_gen``, or engine_module.py's build on demand, which is on
+when ``CI`` is set or ``PROTEUS_ENGINE_BUILD=1``) the damBreak runs skip; the switch's own behaviour (defaults, validation, nothing
+patched while every choice is off) always runs.
 
 damBreak 2D (test/TwoPhaseFlow/damBreakLevelSet.py: RANS2P, VOF, NCLS, RDLS, MCorr; he = 0.1, to t = 0.05, serial) with the
 level-set four answered by the engine against the same run on proteus's kernels (measured on macOS arm64, 2026-12-20, the Python
@@ -11,6 +12,7 @@ output relative to the run's largest entry of it 4e-12 (RDLS q_numDiff_u), resid
 (417-623 calls per model): residuals <= 8e-13, Jacobians <= 3e-12, RDLS point outputs q_cfl 6e-11 and q_dH 1e-10 (hence the
 default tolerance 1e-8 of ``check``); final dofs of ``on`` against off <= 4.7e-12 (MCorr), of ``check`` against off <= 5.4e-14.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -21,7 +23,6 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "step_retry_mpi.py")
-ADRH = os.path.join(os.path.dirname(HERE), "experimental", "adrh")
 
 # the run's own driver: the step_retry helper (it writes u.csv, every model's dofs) plus the switch's report at exit
 WRAPPER = '''
@@ -34,31 +35,22 @@ runpy.run_path(os.environ["ENGINE_HELPER"], run_name="__main__")
 '''
 
 
-def _importable(*modules):
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
-        [ADRH] + [p for p in os.environ.get("PROTEUS_ENGINE_PATH", "").split(os.pathsep) if p] + [p for p in sys.path if p]
-        + [os.environ.get("PYTHONPATH", "")]))
-    code = "import importlib, os; [importlib.import_module(m) for m in (os.environ.get('ADRH_MODULE', 'adrh_gen'),) + %r]" % (modules,)
-    try:
-        return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, timeout=300).returncode == 0
-    except subprocess.TimeoutExpired:
-        return False
+def _load_engine_module():
+    spec = importlib.util.spec_from_file_location("engine_module", os.path.join(HERE, "engine_module.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-needs_engine = pytest.mark.skipif(not _importable("engine_scalar", "engine_level"),
-                                  reason="the engine module adrh_gen is not built (sh experimental/adrh/build.sh gen)")
-# both backends of the switch: today's numpy glue, and row A1's driver interface (engine_driver.py) once it is in the tree
-BACKENDS = ["python", pytest.param("driver", marks=pytest.mark.skipif(
-    not _importable("engine_driver"), reason="experimental/adrh/engine_driver.py (engine-1 row A1) is not in the tree"))]
+engine_module = _load_engine_module()
+BACKENDS = ["python", "driver"]
 
 
 def _run(cwd, engine, **overrides):
     os.makedirs(str(cwd), exist_ok=True)
-    env = dict(os.environ, OMP_NUM_THREADS="1", DECK="damBreakLevelSet.py", ENGINE_HELPER=HELPER, PROTEUS_ENGINE=engine)
+    env = engine_module.engine_environment(dict(os.environ, OMP_NUM_THREADS="1", DECK="damBreakLevelSet.py", ENGINE_HELPER=HELPER,
+                                                PROTEUS_ENGINE=engine))
     env.pop("PROTEUS_ENGINE_TOLERANCE", None)
-    env.setdefault("FI_PROVIDER", "tcp")
-    env["PYTHONPATH"] = os.pathsep.join(
-        [ADRH] + [p for p in sys.path if p] + [env.get("PYTHONPATH", "")]).strip(os.pathsep)
     env.update({k: str(v) for k, v in overrides.items()})
     wrapper = os.path.join(str(cwd), "driver.py")
     with open(wrapper, "w") as fh:
@@ -149,7 +141,6 @@ def test_adr_problem_takes_the_option_and_refuses_it_for_now():
 # ---------------------------------------------------------------------------------------------------------------------
 # damBreak 2D on the engine
 
-@needs_engine
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_dambreak_2d_engine_matches_legacy(tmp_path, backend):
     legacy, none = _run(tmp_path / "off", "off")
@@ -164,7 +155,6 @@ def test_dambreak_2d_engine_matches_legacy(tmp_path, backend):
     assert max(worst.values()) < 1e-8, worst
 
 
-@needs_engine
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_dambreak_2d_check_mode_agrees_call_by_call(tmp_path, backend):
     u, report = _run(tmp_path / "check", "check", PROTEUS_ENGINE_BACKEND=backend)        # raises EngineCheckError on the first call above the tolerance

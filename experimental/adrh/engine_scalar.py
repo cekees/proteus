@@ -111,10 +111,45 @@ def make(adrh, name, tau_lag=False, reference=False):
                                 np.ascontiguousarray(solid_case(d)[0], dtype=np.int32), d['elementBoundariesArray'], d['elementBoundaryElementsArray'],
                                 d['elementBoundaryLocalElementBoundariesArray'], d['elementBoundaryDiameter'], float(d['ghost_penalty_constant']))
 
+    deck_cache = {}
+
+    def deck_refusal(d):
+        """The deck words the functor does not state, by name (None: the deck is the spec's): the template is the metric-tau SUPG form on a
+        static mesh with the spec's shock-capturing words, on the mesh's own P1 space. Constant over a run, so it is decided once per
+        (functor, words, arrays)."""
+        key = (functor(d), tuple(float(d[k]) for k in ('useMetrics', 'MOVING_DOMAIN', 'STABILIZATION_TYPE', 'sc_drop_time', 'offset_u', 'stride_u')),
+               tuple(float(d[k]) for k in ('shockCapturingDiffusion', 'sc_alpha', 'sc_uref')),
+               float(d['PURE_BDF']) if ncls else 0.0, id(d['u_l2g']), id(d['mesh_l2g']))
+        if key in deck_cache:
+            return deck_cache[key]
+        nS = d['mesh_l2g'].shape[1] - 1
+        info = adrh.functor_info(functor(d), nS)
+        why = []
+        if float(d['useMetrics']) != 1.0:
+            why.append('useMetrics %g: the generated functors state the metric tau' % float(d['useMetrics']))
+        if float(d['MOVING_DOMAIN']) != 0.0:
+            why.append('MOVING_DOMAIN: the functors have no mesh velocity')
+        if int(d['STABILIZATION_TYPE']) != 0:
+            why.append('STABILIZATION_TYPE %d: the edge-based and entropy-viscosity forms are proteus\'s' % int(d['STABILIZATION_TYPE']))
+        if float(d['sc_drop_time']) != 0.0:
+            why.append('sc_drop_time: the template has no FLCBDF drop time')
+        if not (int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all()):
+            why.append('a space that is not the mesh\'s P1 (offset_u, stride_u or u_l2g)')
+        for k, v in {'shockCapturingDiffusion': info['scFactor'], 'sc_alpha': info['scBeta'], 'sc_uref': info['scReference']}.items():
+            if float(d[k]) != v:
+                why.append('%s: the deck sets %r, the spec states %r' % (k, float(d[k]), v))
+        if ncls and int(d['PURE_BDF']) != 0:
+            why.append('PURE_BDF')
+        deck_cache[key] = '; '.join(why) or None
+        return deck_cache[key]
+
     def supported(d):
         """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
         if functor(d) is None:
             return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
+        why = deck_refusal(d)
+        if why:
+            return False, why
         if solid_on(d):
             # VOF.h's cut-cell path (C19 close-out, item a): H_s per point as a factor of the element's and the face's integrands, the ghost
             # penalty on the cut faces, the active marks. The solid is the engine's with useExact (the moment fit of degree 2): without it
@@ -133,17 +168,10 @@ def make(adrh, name, tau_lag=False, reference=False):
     def check_configuration(d):
         nS = d['mesh_l2g'].shape[1] - 1
         info = adrh.functor_info(functor(d), nS)
-        assert float(d['useMetrics']) == 1.0 and float(d['MOVING_DOMAIN']) == 0.0 and int(d['STABILIZATION_TYPE']) == 0
-        assert float(d['sc_drop_time']) == 0.0, 'the template has no sc_drop_time (FLCBDF)'
-        assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all()
-        # the spec's words are the stabilization of the functor: the deck must say the same
-        stated = {'shockCapturingDiffusion': info['scFactor'], 'sc_alpha': info['scBeta'], 'sc_uref': info['scReference']}
-        for k, v in stated.items():
-            assert float(d[k]) == v, '%s: the deck sets %r, the spec states %r' % (k, d[k], v)
+        # the spec's words are the stabilization of the functor: the deck must say the same (supported() refuses the call by name otherwise)
+        assert not deck_refusal(d), 'a deck the spec does not state reached the engine: supported() must have refused it: %s' % deck_refusal(d)
         assert info['nFields'] == nS + (1 if porous(d) else 0), 'the functor reads the velocity, and the porosity if it has one'
-        if ncls:
-            assert int(d['PURE_BDF']) == 0
-        else:
+        if not ncls:
             assert supported(d)[0], 'a solid or useExact reached the engine: supported() must have refused it'     # (solid: item a, below)
 
     def point_volumes(d):

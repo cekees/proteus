@@ -25,6 +25,7 @@ import warnings
 import numpy
 
 from proteus import DispatchTable as table
+from proteus import EngineSwitch
 from proteus.Dispatch import DispatchError, resolve
 from ymf import vocabulary as vocab
 
@@ -1669,4 +1670,5 @@ def run(realized, name, opts=None):
     sList = so.sList or [default_s for _ in so.pnList]
     ns = NumericalSolution.NS_base(so, realized.pList, realized.nList, sList, opts)
     ns.calculateSolution(name)
+    EngineSwitch.log_report()        # what the engine answered (pro run --engine; silent when it was not asked for)
     return ns

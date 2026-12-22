@@ -531,7 +531,17 @@ def scalar_solid_refusal():
     check('VOF refused: useExact with a fixture lacking the ghost penalty\'s data (%s)' % why[:48], 0.0 if not good else 1.0, 0.0)
     b = dict(d)
     b['phi_solid'] = -np.ones_like(d['phi_solid'])
+    b['PURE_BDF'] = 0                      # a real NCLS call states it; the VOF fixture does not
     check('NCLS: phi_solid is not read (answered)', 0.0 if ncls.supported(b)[0] else 1.0, 0.0)
+    # deck words the functor does not state are refused by name (they used to assert in check_configuration)
+    for model, k, v, word in (('vof', 'useMetrics', 0.0, 'useMetrics 0'), ('vof', 'STABILIZATION_TYPE', 1, 'STABILIZATION_TYPE 1'),
+                              ('vof', 'sc_alpha', float(d['sc_alpha']) + 0.5, 'sc_alpha'), ('vof', 'MOVING_DOMAIN', 1.0, 'MOVING_DOMAIN'),
+                              ('vof', 'sc_drop_time', 1.0, 'sc_drop_time'), ('ncls', 'PURE_BDF', 1, 'PURE_BDF')):
+        b = dict(d)
+        b['PURE_BDF'] = 0
+        b[k] = v
+        good, why = (vof if model == 'vof' else ncls).supported(b)
+        check('%s refused by name: %s' % (model.upper(), word), 0.0 if (not good and word in why) else 1.0, 0.0)
 
 
 def eb_csr(d):

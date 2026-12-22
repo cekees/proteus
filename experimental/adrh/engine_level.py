@@ -119,7 +119,28 @@ def _make_rdls(adrh):
             why.append('lag_subgridError %d: only tau\'s lag (1) is the spec\'s `lagged`; lagging the strong residual too is proteus\'s' % int(d['lag_subgridError']))
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
+        deck = deck_refusal(d)
+        if deck:
+            why.append(deck)
         return (not why), '; '.join(why)
+
+    deck_cache = {}
+
+    def deck_refusal(d):
+        """The deck words the generated rdls_proteus does not state, by name (None: the deck is the spec's); decided once per (words, arrays)."""
+        key = (tuple(float(d[k]) for k in ('shockCapturingDiffusion', 'epsFact_redist', 'backgroundDiffusionFactor', 'offset_u', 'stride_u')),
+               id(d['u_l2g']), id(d['mesh_l2g']))
+        if key in deck_cache:
+            return deck_cache[key]
+        info = adrh.functor_info(functors[0], d['mesh_l2g'].shape[1] - 1)
+        why = []
+        for k, v in {'shockCapturingDiffusion': info['scFactor'], 'epsFact_redist': eps_fact, 'backgroundDiffusionFactor': background}.items():
+            if float(d[k]) != v:
+                why.append('%s: the deck sets %r, the spec states %r' % (k, float(d[k]), v))
+        if not (int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all()):
+            why.append('a space that is not the mesh\'s P1 (offset_u, stride_u or u_l2g)')
+        deck_cache[key] = '; '.join(why) or None
+        return deck_cache[key]
 
     def functor_of(d, useExact=0):
         return (exact_functors if int(useExact) != 0 else functors)[int(d['lag_subgridError'])]
@@ -141,10 +162,7 @@ def _make_rdls(adrh):
             info = adrh.functor_info(functor, nS)
             assert info['nFields'] == (4 if functor in exact_functors else 3) and not info['scLagged']
             assert info['subgridLagged'] == (functor in (functors[1], exact_functors[1]))
-        stated = {'shockCapturingDiffusion': info['scFactor'], 'epsFact_redist': eps_fact, 'backgroundDiffusionFactor': background}
-        for k, v in stated.items():
-            assert float(d[k]) == v, '%s: the deck sets %r, the spec states %r' % (k, d[k], v)
-        assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all()
+        assert not deck_refusal(d), 'a deck the spec does not state reached the engine: supported() must have refused it: %s' % deck_refusal(d)
 
     def fields(d):
         nE, nQ = d['phi_ls'].shape
@@ -269,7 +287,29 @@ def _make_mcorr(adrh):
                     why.append('a solid: the ghost penalty needs %s' % k)
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
+        deck = deck_refusal(d)
+        if deck:
+            why.append(deck)
         return (not why), '; '.join(why)
+
+    deck_cache = {}
+
+    def deck_refusal(d):
+        """The deck words the generated mcorr functor does not state, by name (None: the deck is the spec's); decided once per (words, arrays)."""
+        key = (tuple(float(d[k]) for k in ('epsFactHeaviside', 'epsFactDirac', 'epsFactDiffusion', 'offset_u', 'stride_u')),
+               id(d['u_l2g']), id(d['r_l2g']), id(d['mesh_l2g']))
+        if key in deck_cache:
+            return deck_cache[key]
+        why = []
+        if (float(d['epsFactHeaviside']), float(d['epsFactDirac'])) != (heaviside_fact, dirac_fact):
+            why.append('epsFactHeaviside/Dirac: the deck sets %r/%r, the spec states %r/%r' % (float(d['epsFactHeaviside']), float(d['epsFactDirac']),
+                                                                                           heaviside_fact, dirac_fact))
+        if float(d['epsFactDiffusion']) != diffusion_fact:
+            why.append('epsFactDiffusion: the deck sets %r, the spec states %r' % (float(d['epsFactDiffusion']), diffusion_fact))
+        if not (int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()):
+            why.append('a space that is not the mesh\'s P1 (offset_u, stride_u, u_l2g or r_l2g)')
+        deck_cache[key] = '; '.join(why) or None
+        return deck_cache[key]
 
     def refused(d, useExact=0):
         """The Jacobian's own refusal: the nodal finite-difference route of the exact Heaviside's derivative is proteus's (the design note's
@@ -281,10 +321,7 @@ def _make_mcorr(adrh):
         return ''
 
     def check_configuration(d):
-        assert (float(d['epsFactHeaviside']), float(d['epsFactDirac'])) == (heaviside_fact, dirac_fact), \
-            'epsFactHeaviside/Dirac: the deck sets %r/%r, the spec states %r/%r' % (d['epsFactHeaviside'], d['epsFactDirac'], heaviside_fact, dirac_fact)
-        assert float(d['epsFactDiffusion']) == diffusion_fact, 'epsFactDiffusion: the deck sets %r, the spec states %r' % (d['epsFactDiffusion'], diffusion_fact)
-        assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()
+        assert not deck_refusal(d), 'a deck the spec does not state reached the engine: supported() must have refused it: %s' % deck_refusal(d)
         nS = d['mesh_l2g'].shape[1] - 1
         assert [adrh.functor_info(f, nS)['nFields'] for f in functors + exact_functors + ('mcorr_theta_solid',)] == [3, 4, 5, 6, 5]
 

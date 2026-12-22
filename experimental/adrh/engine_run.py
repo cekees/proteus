@@ -5,7 +5,10 @@ integrals (the spec's flow sub-problem with the non-conservative inertia form an
 and the exterior faces of the same functor (vms_faces.h, generated from the boundary declaration: ENGINE_FACES=hand takes rans2p.h's
 hand-written ones), and the SUPG element template and face kernel of the generated `vof` and `ncls` functors (engine_scalar.py).
 and the generated `rdls_proteus` and `mcorr` functors for RDLS's and MCorr's residual and Jacobian calls (engine_level.py).
-ENGINE_MODELS (default rans2p,vof,ncls,rdls,mcorr) picks which models the engine answers. The scalar SUPG lag (the spec's
+ENGINE_MODELS (default rans2p,vof,ncls,rdls,mcorr) picks which models the engine answers. ENGINE_FLOW=glue answers RANS2P through
+engine_rans2p.py (the module the engine switch's `flow` choice will use: 2D and 3D, `supported()` decides each call and a refused one stays
+proteus's, counted by name) instead of engine_kernel.py's 2D-only hook; put rans2p in ENGINE_MODELS to use it with case=3d (default there:
+the level-set four). The scalar SUPG lag (the spec's
 `stabilization: {lagged: true}`: the advective velocity in tau is the previous time level's): ENGINE_TAU_LAG=1 switches it on in the
 engine's VOF and NCLS (proteus's kernels have no such lag: the engine run then differs from proteus's by the lag, and
 ENGINE_LAG_REFERENCE=1 checks each lagged element residual against an independent numpy transcription, supg_reference.py); the option
@@ -99,6 +102,7 @@ def main(argv):
     three_d = [a for a in argv[1:] if a.startswith('case=')][-1:] == ['case=3d']
     # the 3D deck's flow is the RANS3PF family (proteus's): the engine answers the four level-set family models
     models = set(os.environ.get('ENGINE_MODELS', 'vof,ncls,rdls,mcorr' if three_d else 'rans2p,vof,ncls,rdls,mcorr').split(','))
+    flow_glue = os.environ.get('ENGINE_FLOW', 'kernel') == 'glue'
     tau_lag = os.environ.get('ENGINE_TAU_LAG', '0') == '1'
     lag_reference = os.environ.get('ENGINE_LAG_REFERENCE', '0') == '1'
     out = os.path.abspath(argv[0])
@@ -257,11 +261,12 @@ def main(argv):
     import rans2p_test as rt
     import vms_test as vt
 
-    state = {'calls': 0, 'rnorm': [], 'last': None, 'changed': {}}
-    real_base = R2.cRANS2P2D_base
+    state = {'calls': 0, 'rnorm': [], 'last': None, 'changed': {}, 'refused': {}, 'call_mode': None}
+    real_bases = {'cRANS2P2D_base': R2.cRANS2P2D_base, 'cRANS2P_base': R2.cRANS2P_base}
+    glue = {}                  # ENGINE_FLOW=glue: engine_rans2p.make's (residual, jacobian), made below
 
     # RANS2P is proteus's when the engine is not asked to answer it (ENGINE_MODELS without rans2p): the proxy still records the dofs
-    rmode = mode if 'rans2p' in models else 'proteus'
+    rmode_all = mode if 'rans2p' in models else 'proteus'
 
     class Proxy(object):
         def __init__(self, kern):
@@ -273,6 +278,13 @@ def main(argv):
         def calculateResidual(self, args):
             d = args.seen
             t = float(d.get('t', 0.0)) if 't' in d else None
+            rmode = rmode_all
+            if glue and rmode in ('engine', 'check', 'shadow'):
+                ok, why = glue['residual'].supported(d)
+                if not ok:                      # a call the glue refuses stays proteus's, counted by name
+                    state['refused'][why] = state['refused'].get(why, 0) + 1
+                    rmode = 'proteus'
+            state['call_mode'] = rmode
             if rmode == 'probe' and state['calls'] == 20:
                 before = {k: np.array(v, copy=True) for k, v in d.items() if isinstance(v, np.ndarray) and v.dtype != object}
                 self.k.calculateResidual(args)
@@ -333,6 +345,7 @@ def main(argv):
         def calculateJacobian(self, args):
             d = dict(state['rseen'])         # the residual's arguments (the same arrays), then this call's own
             d.update(args.seen)
+            rmode = state['call_mode']       # the residual's decision stands for its Jacobian
             if rmode == 'check':
                 G = args.seen['globalJacobian']
                 pre = np.array(G, copy=True)
@@ -348,9 +361,13 @@ def main(argv):
             else:
                 self.k.calculateJacobian(args)
 
-    def factory(*a, **k):
-        return Proxy(real_base(*a, **k))
-    R2.cRANS2P2D_base = factory
+    def factory_of(real_base):
+        def factory(*a, **k):
+            return Proxy(real_base(*a, **k))
+        return factory
+    R2.cRANS2P2D_base = factory_of(real_bases['cRANS2P2D_base'])
+    if flow_glue:
+        R2.cRANS2P_base = factory_of(real_bases['cRANS2P_base'])       # 3D
 
     # VOF and NCLS: their residual and Jacobian calls answered by the generated functors (engine_scalar.py), or checked against the C++
     # kernel on copies of the outputs (mode check). state[name] holds the recorded arguments of the last residual call and the worst
@@ -378,8 +395,13 @@ def main(argv):
         raise NotImplementedError
 
     if mode in ('engine', 'check', 'shadow') and 'rans2p' in models:
-        import engine_kernel
-        engine_residual, engine_jacobian = engine_kernel.make(vt, rt, kernel)
+        if flow_glue:
+            import engine_rans2p
+            glue['residual'], glue['jacobian'] = engine_rans2p.make(rt.adrh)
+            engine_residual, engine_jacobian = glue['residual'], glue['jacobian']
+        else:
+            import engine_kernel
+            engine_residual, engine_jacobian = engine_kernel.make(vt, rt, kernel)
     if mode in ('engine', 'check'):
         for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models:
@@ -478,6 +500,9 @@ def main(argv):
                 print('rank %d: %s: lagged calls %d (worst numDiff %.1e, Jacobian %.1e), not lagged %d (%.1e, %.1e)'
                       % (rank, name, len(lag), max([v[1] for v in lag] or [0]), max([v[2] for v in lag] or [0]), len(unl),
                          max([v[1] for v in unl] or [0]), max([v[2] for v in unl] or [0])))
+    if glue and mode in ('engine', 'check'):
+        print('rank %d: rans2p (engine_rans2p.py): %d residual calls answered, %d Jacobian calls; left to proteus: %s' % (
+              rank, glue['residual'].stats['answered'], glue['jacobian'].stats['answered'], state['refused'] or 'none'))
     if mode == 'check' and 'rans2p' in models:
         print('rank %d: residual: largest |engine - proteus| %.2e over all calls, relative to the largest residual of the run (%.2e) %.2e; relative to the call\'s own largest where that is above 1e-3 of the run\'s %.2e' % (rank, state['abs_r'], state['max_r'], state['abs_r'] / state['max_r'], state['min_own']))
         print('rank %d: worst relative difference over %d calls: residual/outputs %s, jacobian %.2e' % (rank, state['calls'], {k: '%.1e' % v for k, v in state['worst_r'].items()}, state['worst_j']))

@@ -469,6 +469,10 @@ def solve(doc, problem, name, realization, outdir, files, inline, env, mesh=None
     opts = opts or runtime.RunOptions(dataDir=outdir)
     if (words or {}).get("petsc_file_from_spec"):
         apply_petsc_file(words["petsc_file"])        # (the command line's file is in PETSc since it started)
+    from proteus import EngineSwitch
+    if EngineSwitch.requested() not in (None, "off"):
+        print("note: --engine %s: %s is an ADR run, which the engine does not answer yet; it runs as with --engine off"
+              % (EngineSwitch.requested(), files))
     cwd = os.getcwd()
     os.chdir(outdir)
     try:
@@ -861,9 +865,17 @@ def main(argv=None, prog="ymf_run", mesh_only=False):
     parser.add_argument("--force", action="store_true",
                         help="remake the meshes of regions even if they are up to date")
     add_run_control_arguments(parser)
+    from .run import add_engine_argument
+    add_engine_argument(parser.add_argument_group("engine"))
     args = parser.parse_args(argv)
     if not os.path.isfile(args.input):
         parser.error("%s: no such file" % (args.input,))
+    if args.engine is not None:
+        from proteus import EngineSwitch
+        if args.check and "on" in EngineSwitch.parse_request(args.engine).values():
+            parser.error("--engine on answers with the engine's kernels, which agree with proteus's to rounding, not bitwise; "
+                         "--check compares bitwise: use --engine check or off with --check")
+        EngineSwitch.request(args.engine)         # the problems the dispatch builds start with these choices
     if args.hot_start and args.check:
         parser.error("--hot-start continues outputs the archive lacks; it does not combine with --check")
     # MPI starts only now: --help and argument errors are answered without it
