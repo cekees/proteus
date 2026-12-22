@@ -1,0 +1,12 @@
+# dambreak_short.ymf with no-slip walls (setNoSlip) instead of free-slip ones: the velocity's Dirichlet data are zero.
+# test_dispatch_bc.py runs it against bc_dambreak.py with left=no_slip right=no_slip bottom=no_slip.
+extends: dambreak_short.ymf
+
+model:
+  strong_form:
+    condition_sets:
+      no_slip:
+        - {variable: v, type: dirichlet, value: 0.0}
+    boundary_sets:
+      - {region: walls, set: no_slip}
+      - {region: top, set: atmosphere}

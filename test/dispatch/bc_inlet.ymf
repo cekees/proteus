@@ -1,0 +1,17 @@
+# dambreak_short.ymf with a velocity inlet on the left side: the velocity there is 0.125 m/s along x, ramped up over the
+# first 0.0625 s (setConstantInletVelocity(U=(0.125, 0, 0), ramp=0.0625)); the other sides are free slip, the top open.
+# The ramp's constants are powers of two, so the expression's arithmetic is the setter's (sympy writes t / 0.0625 as
+# 16 t, which is exact). test_dispatch_bc.py runs it against bc_dambreak.py with left=inlet.
+extends: dambreak_short.ymf
+
+model:
+  strong_form:
+    boundary_regions:
+      - {name: left, where: "x = 0"}
+      - {name: walls, where: "x = 3.22 or y = 0"}
+      - {name: top, where: "y = 1.8"}
+    boundary_conditions:
+      - {region: left, variable: v, type: dirichlet, formula: "(0.125 min(t / 0.0625, 1), 0)"}
+    boundary_sets:
+      - {region: walls, set: free_slip}
+      - {region: top, set: atmosphere}

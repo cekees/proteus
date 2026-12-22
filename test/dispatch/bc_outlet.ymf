@@ -1,0 +1,17 @@
+# dambreak_short.ymf with a pressure outlet on the right side: p = 6000 - 10000 y there (setConstantOutletPressure(p=6000,
+# rho=1000, g=(0, -10, 0))), the velocity's data zero. test_dispatch_bc.py runs it against bc_dambreak.py with
+# right=pressure_outlet.
+extends: dambreak_short.ymf
+
+model:
+  strong_form:
+    boundary_regions:
+      - {name: right, where: "x = 3.22"}
+      - {name: walls, where: "x = 0 or y = 0"}
+      - {name: top, where: "y = 1.8"}
+    boundary_conditions:
+      - {region: right, variable: p, type: dirichlet, formula: "6000 − 10000 y"}
+      - {region: right, variable: v, type: dirichlet, value: 0.0}
+    boundary_sets:
+      - {region: walls, set: free_slip}
+      - {region: top, set: atmosphere}
