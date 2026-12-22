@@ -507,51 +507,6 @@ void parametricMaps_getPermutations(proteus_index_t nElements_global,
           }
     }
 }
-void parametricMaps_getPermutationsGlobalExterior(int nElementBoundaryQuadraturePoints_elementBoundary,
-                                                  int nSpace_global,
-                                                  proteus_index_t nExteriorElementBoundaries_global,
-                                                  const proteus_index_t * exteriorElementBoundariesArray,
-                                                  const proteus_index_t * elementBoundaryElementsArray,
-                                                  const int * elementBoundaryLocalElementBoundariesArray,
-                                                  double* xiArray,
-                                                  int* permutations)
-{
-  const int kTot=nElementBoundaryQuadraturePoints_elementBoundary;
-  proteus_index_t eN, ebN, I;  int ebNE, ebN_local, k, k0;
-  register double errorNorm,errorNormMin;
-  /* permutations are relative  to the ordering on the  first elementBoundary so the first entries used are the identity*/
-  for (k0=0;k0<kTot;k0++)
-    permutations[k0]=k0;
-  /* loop over exterior elementBoundaries and setup permutation used to get to reference points to match*/
-  for (ebNE = 1; ebNE < nExteriorElementBoundaries_global; ebNE++)
-    {
-      ebN = exteriorElementBoundariesArray[ebNE];
-      eN  = elementBoundaryElementsArray[ebN*2+0];
-      ebN_local = elementBoundaryLocalElementBoundariesArray[ebN*2+0];
-      for (k=0;k<nElementBoundaryQuadraturePoints_elementBoundary;k++)
-        {
-          errorNormMin=1.0;
-          for (k0=0;k0<kTot;k0++)
-            {
-              errorNorm=0.0;
-              for (I=0;I<nSpace_global;I++)
-                {
-                  errorNorm += fabs(xiArray[k0*3+I]
-                                    -
-                                    xiArray[ebNE*nElementBoundaryQuadraturePoints_elementBoundary*3+
-                                            k*3+
-                                            I]);
-                  }
-                if (errorNorm < errorNormMin)
-                  {
-                    permutations[ebNE*nElementBoundaryQuadraturePoints_elementBoundary+
-                                 k] = k0;
-                    errorNormMin = errorNorm;
-                  }
-            }
-        }
-    }
-}
 
 void getPermutationsGlobal(proteus_index_t nElementBoundaries_global,
                            int nElementBoundaryQuadraturePoints_elementBoundary,
@@ -4206,87 +4161,6 @@ void updateNumericalDiffusionJacobian_lowmem(proteus_index_t nElements_global,
                         I];
 }
 
-/**
-    \brief Calculate the product of two scalars at the quadrature points
-*/
-void calculateScalarScalarProduct(proteus_index_t nElements_global,
-                                  int nQuadraturePoints_element,
-                                  double* s1,
-                                  double* s2,
-                                  double* sResult)
-{
-  proteus_index_t eN;  int k;
-  for(eN=0;eN<nElements_global;eN++)
-    for (k=0;k<nQuadraturePoints_element;k++)
-      sResult[eN*nQuadraturePoints_element +
-              k]
-        =
-        s1[eN*nQuadraturePoints_element +
-           k]
-        *
-        s2[eN*nQuadraturePoints_element +
-           k];
-}
-
-/**
-   \brief Calculate the product of a vector and a scalar at the quadrature points.
-*/
-void calculateVectorScalarProduct(proteus_index_t nElements_global,
-                                  int nQuadraturePoints_element,
-                                  int nSpace,
-                                  double* v,
-                                  double* s,
-                                  double* vResult)
-{
-  proteus_index_t eN, I;  int k;
-  for(eN=0;eN<nElements_global;eN++)
-    for (k=0;k<nQuadraturePoints_element;k++)
-      for (I=0;I<nSpace;I++)
-        vResult[eN*nQuadraturePoints_element*nSpace +
-                k*nSpace +
-                I]
-          =
-          v[eN*nQuadraturePoints_element*nSpace +
-            k*nSpace +
-            I]
-          *
-          s[eN*nQuadraturePoints_element +
-            k];
-}
-
-/**
-   \brief Calculate the product of a tensor and scalar at the quadrature points
-*/
-void calculateTensorScalarProduct(proteus_index_t nElements_global,
-                                  int nQuadraturePoints_element,
-                                  int nSpace,
-                                  double* t,
-                                  double* s,
-                                  double* tResult)
-{
-  proteus_index_t nSpace2=nSpace*nSpace;  proteus_index_t I, J; int eN, k;
-  for(eN=0;eN<nElements_global;eN++)
-    for (k=0;k<nQuadraturePoints_element;k++)
-      for (I=0;I<nSpace;I++)
-        for (J=0;J<nSpace;J++)
-          tResult[eN*nQuadraturePoints_element*nSpace2 +
-                  k*nSpace2 +
-                  I*nSpace +
-                  J]
-            =
-            t[eN*nQuadraturePoints_element*nSpace2 +
-              k*nSpace2 +
-              I*nSpace +
-              J]
-            *
-            s[eN*nQuadraturePoints_element +
-              k];
-}
-
-
-
-
-
 
 /**
    \brief Update the element boundary flux on interior element boundaries
@@ -6972,24 +6846,6 @@ void calculateElementBoundaryIntegrationWeights(proteus_index_t nElements_global
           referenceWeights[k];
 }
 
-void calculateGlobalExteriorElementBoundaryIntegrationWeights(int nQuadraturePoints_elementBoundary,
-                                                              proteus_index_t nExteriorElementBoundaries_global,
-                                                              double* sqrt_det_g,
-                                                              double* referenceWeights,
-                                                              double* weights)
-{
-  int ebNE,k;
-  for (ebNE=0;ebNE<nExteriorElementBoundaries_global;ebNE++)
-    for (k=0;k<nQuadraturePoints_elementBoundary;k++)
-      weights[ebNE*nQuadraturePoints_elementBoundary +
-              k]
-        =
-        sqrt_det_g[ebNE*nQuadraturePoints_elementBoundary +
-                   k]
-        *
-        referenceWeights[k];
-}
-
 /**
    \brief Calculate the values of a multicomponent finite element function at the quadrature  points from the degrees of freedom and the test function values at the quadrature points
 */
@@ -7362,237 +7218,12 @@ void calculateFlowVelocity(proteus_index_t nElements_global,
 }
 
 /**
-   \brief Update a single  element of the Jacobian
-*/
-void updateAddJacobian_CSR(int jacIndex,
-                           double val,
-                           double* jac)
-{
-  jac[jacIndex] += val;
-}
-
-/**
    \brief  Set all the Jacobian entries  to 0.0
 */
 void zeroJacobian_CSR(proteus_index_t nNonzeros,
                       double* jac)
 {
   memset(jac,0,sizeof(double)*nNonzeros);
-}
-
-void calculateInteriorElementBoundaryVelocities(proteus_index_t nInteriorElementBoundaries_global,
-                                                int nElementBoundaries_element,
-                                                int nQuadraturePoints_elementBoundary,
-                                                int nSpace,
-                                                proteus_index_t* interiorElementBoundaries,
-                                                proteus_index_t* elementBoundaryElements,
-                                                int* elementBoundaryLocalElementBoundaries,
-                                                double* m,
-                                                double* a,
-                                                double* grad_phi,
-                                                double* f,
-                                                double* vAverage,
-                                                double* vJump,
-                                                double* mAverage,
-                                                double* mJump)
-{
-  proteus_index_t nSpace2=nSpace*nSpace;  proteus_index_t ebN, left_eN_global, right_eN_global, I, J; int ebNI, left_ebN_element, right_ebN_element, k;
-  register double vLeft,vRight,mLeft,mRight;
-  for(ebNI=0;ebNI<nInteriorElementBoundaries_global;ebNI++)
-    {
-      ebN = interiorElementBoundaries[ebNI];
-      left_eN_global = elementBoundaryElements[ebN*2+0];
-      right_eN_global = elementBoundaryElements[ebN*2+1];
-      left_ebN_element = elementBoundaryLocalElementBoundaries[ebN*2+0];
-      right_ebN_element = elementBoundaryLocalElementBoundaries[ebN*2+1];
-      for(k=0;k<nQuadraturePoints_elementBoundary;k++)
-        {
-          mLeft
-            =
-            m[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary+
-              left_ebN_element*nQuadraturePoints_elementBoundary+
-              k];
-          mRight
-            =
-            m[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary+
-              right_ebN_element*nQuadraturePoints_elementBoundary+
-              k];
-          for (I=0;I<nSpace;I++)
-            {
-              vLeft
-                =
-                f[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
-                  left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                  k*nSpace+
-                  I];
-              vRight
-                =
-                f[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
-                  right_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                  k*nSpace+
-                  I];
-              for (J=0;J<nSpace;J++)
-                {
-                  vLeft
-                    -=
-                    a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
-                      left_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
-                      k*nSpace2+
-                      I*nSpace+
-                      J]
-                    *
-                    grad_phi[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
-                             left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                             k*nSpace+
-                             J];
-                  vRight -=
-                    a[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
-                      right_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
-                      k*nSpace2+
-                      I*nSpace+
-                      J]
-                    *
-                    grad_phi[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
-                             right_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                             k*nSpace+
-                             J];
-                }
-              vAverage[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                       k*nSpace+
-                       I] = 0.5*(vLeft + vRight);
-              vJump[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                    k*nSpace+
-                    I] = (vLeft - vRight);
-            }
-          mAverage[ebN*nQuadraturePoints_elementBoundary+
-                   k] = 0.5*(mLeft+mRight);
-          mJump[ebN*nQuadraturePoints_elementBoundary+
-                k] = mLeft - mRight;
-        }
-    }
-}
-
-void calculateExteriorElementBoundaryVelocities(proteus_index_t nExteriorElementBoundaries_global,
-                                                int nElementBoundaries_element,
-                                                int nQuadraturePoints_elementBoundary,
-                                                int nSpace,
-                                                proteus_index_t* exteriorElementBoundaries,
-                                                proteus_index_t* elementBoundaryElements,
-                                                int* elementBoundaryLocalElementBoundaries,
-                                                double* m,
-                                                double* a,
-                                                double* grad_phi,
-                                                double* f,
-                                                double* vAverage,
-                                                double* vJump,
-                                                double* mAverage,
-                                                double* mJump)
-{
-  proteus_index_t nSpace2=nSpace*nSpace;  proteus_index_t ebN, left_eN_global, I, J; int ebNE, left_ebN_element, k;
-  register double vLeft,mLeft;
-  for(ebNE=0;ebNE<nExteriorElementBoundaries_global;ebNE++)
-    {
-      ebN = exteriorElementBoundaries[ebNE];
-      left_eN_global = elementBoundaryElements[ebN*2+0];
-      left_ebN_element = elementBoundaryLocalElementBoundaries[ebN*2+0];
-      for(k=0;k<nQuadraturePoints_elementBoundary;k++)
-        {
-          mLeft
-            =
-            m[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary+
-              left_ebN_element*nQuadraturePoints_elementBoundary+
-              k];
-          for (I=0;I<nSpace;I++)
-            {
-              vLeft
-                =
-                f[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
-                  left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                  k*nSpace+
-                  I];
-              for (J=0;J<nSpace;J++)
-                {
-                  vLeft
-                    -=
-                    a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
-                      left_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
-                      k*nSpace2+
-                      I*nSpace+
-                      J]
-                    *
-                    grad_phi[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
-                             left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                             k*nSpace+
-                             J];
-                }
-              vAverage[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                       k*nSpace+
-                       I] = vLeft;
-              vJump[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                    k*nSpace+
-                    I] = vLeft;
-            }
-          mAverage[ebN*nQuadraturePoints_elementBoundary+
-                   k] = mLeft;
-          mJump[ebN*nQuadraturePoints_elementBoundary+
-                k] = mLeft;
-        }
-    }
-}
-
-/*mwf hack
-  load in boundary condition velocity values directy into velocity vector
-*/
-void setExteriorGlobalElementBoundaryVelocityValues(int updateFluxValues,
-                                                    proteus_index_t nExteriorElementBoundaries_global,
-                                                    int nQuadraturePoints_elementBoundary,
-                                                    int nSpace,
-                                                    proteus_index_t* exteriorElementBoundaries,
-                                                    proteus_index_t* elementBoundaryElements,
-                                                    int* elementBoundaryLocalElementBoundaries,
-                                                    double* n,
-                                                    double* vn_in,
-                                                    double* v_out)
-{
-  proteus_index_t ebN, I;  int ebNE, k;
-  double multiple = 0.0;
-  if (updateFluxValues > 0)
-    multiple = 1.0;
-  /*mwf debug*/
-  printf("setExteriorGlobalElementBoundaryVelocityValues update= %d nExtElmBndr_global= %d nQuadElmBndr= %d nSpace=%d \n",
-         updateFluxValues,nExteriorElementBoundaries_global,nQuadraturePoints_elementBoundary,nSpace);
-  for(ebNE=0;ebNE<nExteriorElementBoundaries_global;ebNE++)
-    {
-      ebN = exteriorElementBoundaries[ebNE];
-      for(k=0;k<nQuadraturePoints_elementBoundary;k++)
-        for (I=0;I<nSpace;I++)
-          {
-            v_out[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                 k*nSpace+
-                 I] =
-              multiple*v_out[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                             k*nSpace+
-                             I]
-              +
-              n[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                k*nSpace+
-                I]
-              *
-              vn_in[ebN*nQuadraturePoints_elementBoundary+
-                    k];
-
-            /*mwf debug*/
-            printf("setExtGlobElmVel ebN=%d k=%d I=%d vn_in=%g v_out=%g \n",
-                   ebN,k,I,
-                   vn_in[ebN*nQuadraturePoints_elementBoundary+
-                                 k],
-                   v_out[ebN*nQuadraturePoints_elementBoundary*nSpace+
-                         k*nSpace+
-                         I]);
-
-          }
-    }
-
 }
 
 
@@ -8383,8 +8014,6 @@ void calculateExteriorElementBoundaryAverageVelocity(proteus_index_t nExteriorEl
           }
     }
 }
-
-
 
 
 void calculateConservationResidualDG(proteus_index_t nElements_global,
@@ -10119,7 +9748,6 @@ void calculateVelocityQuadrature_MixedForm2_Jacobian_sd(proteus_index_t nElement
 }
 
 
-
 void calculateVelocityProjectionMatrixLDG(proteus_index_t nElements_global,
                                           int nQuadraturePoints_element,
                                           int nDOF_element,
@@ -10587,39 +10215,6 @@ void copyExteriorElementBoundaryValuesFromElementBoundaryValues(proteus_index_t 
     }/*ebNE*/
 }
 /**
-\brief copy quantity that sits only on exterior boundaries into an elementBoundary quadrature array
-*/
-void copyExteriorElementBoundaryValuesToElementBoundaryValues(proteus_index_t nExteriorElementBoundaries_global,
-                                                              proteus_index_t nElements_global,
-                                                              int nElementBoundaries_element,
-                                                              int nQuadraturePoints_elementBoundary,
-                                                              int nValuesPerQuadraturePoint,
-                                                              const proteus_index_t * exteriorElementBoundaries,
-                                                              const proteus_index_t* elementBoundaryElements,
-                                                              const int * elementBoundaryLocalElementBoundaries,
-                                                              const double * ebqe_val,
-                                                              double * ebq_val)
-{
-  proteus_index_t ebN, eN;  int ebNE, ebN_element, k, i;
-  for (ebNE = 0; ebNE < nExteriorElementBoundaries_global; ebNE++)
-    {
-      ebN = exteriorElementBoundaries[ebNE];
-      eN  = elementBoundaryElements[ebN*2+0];
-      ebN_element = elementBoundaryLocalElementBoundaries[ebN*2+0];
-      for (k = 0; k < nQuadraturePoints_elementBoundary; k++)
-        for (i=0; i < nValuesPerQuadraturePoint; i++)
-          {
-            ebq_val[eN*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint+
-                    ebN_element*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint+
-                    k*nValuesPerQuadraturePoint+
-                    i]
-              =
-              ebqe_val[ebNE*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint +
-                       k*nValuesPerQuadraturePoint + i];
-          }/*i,k*/
-    }/*ebNE*/
-}
-/**
 \brief copy quantity that sits only on exterior boundaries into a global elementBoundary quadrature array
 */
 void copyExteriorElementBoundaryValuesToGlobalElementBoundaryValues(proteus_index_t nExteriorElementBoundaries_global,
@@ -10919,95 +10514,6 @@ void computeC0P1InterpolantNCP1(proteus_index_t nElements_global,
           nodalAverage[nN*dim_dof + iv] /= nElements_nN;
         }
     }/*iv*/
-}
-
-/**
-  for debugging
- */
-int checkElementBoundaryAndExteriorElementBoundaryArraysSame(int nElementBoundaries_element,
-                                                             proteus_index_t nExteriorElementBoundaries_global,
-                                                             int nQuadraturePoints_elementBoundary,
-                                                             int nValuesPerQuadraturePoint,
-                                                             double tolerance,
-                                                             const proteus_index_t * exteriorElementBoundariesArray,
-                                                             const proteus_index_t * elementBoundaryElementsArray,
-                                                             const int * elementBoundaryLocalElementBoundariesArray,
-                                                             const double * ebq_val,
-                                                             const double * ebqe_val,
-                                                             proteus_index_t* firstBadIndex)
-{
-  proteus_index_t eN, ebN;  int ebN_local, ebNE, k, i;
-  double val1,val2;
-  int failed = 0;
-  *firstBadIndex = -1;
-
-  for (ebNE = 0; ebNE < nExteriorElementBoundaries_global; ebNE++)
-    {
-      ebN = exteriorElementBoundariesArray[ebNE];
-      eN  = elementBoundaryElementsArray[ebN*2+0];
-      ebN_local = elementBoundaryLocalElementBoundariesArray[ebN*2+0];
-
-      for (i=0; i < nValuesPerQuadraturePoint; i++)
-        {
-          val1 = ebq_val[eN*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint +
-                         ebN_local*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint +
-                         k*nValuesPerQuadraturePoint +
-                         i];
-          val2 = ebqe_val[ebNE*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint +
-                          k*nValuesPerQuadraturePoint +
-                          i];
-          if (fabs(val1-val2) > tolerance)
-            {
-              failed = 1;
-              *firstBadIndex = ebNE;
-              return failed;
-            }
-        }
-    }
-  return failed;
-}
-
-/**
-  for debugging
- */
-int checkGlobalElementBoundaryAndExteriorElementBoundaryArraysSame(proteus_index_t nExteriorElementBoundaries_global,
-                                                                   int nQuadraturePoints_elementBoundary,
-                                                                   int nValuesPerQuadraturePoint,
-                                                                   double tolerance,
-                                                                   const proteus_index_t * exteriorElementBoundariesArray,
-                                                                   const proteus_index_t * elementBoundaryElementsArray,
-                                                                   const int * elementBoundaryLocalElementBoundariesArray,
-                                                                   const double * ebq_global_val,
-                                                                   const double * ebqe_val,
-                                                                   proteus_index_t* firstBadIndex)
-{
-  proteus_index_t eN, ebN;  int ebNE, k, i;
-  double val1,val2;
-  int failed = 0;
-  *firstBadIndex = -1;
-
-  for (ebNE = 0; ebNE < nExteriorElementBoundaries_global; ebNE++)
-    {
-      ebN = exteriorElementBoundariesArray[ebNE];
-      eN  = elementBoundaryElementsArray[ebN*2+0];
-
-      for (i=0; i < nValuesPerQuadraturePoint; i++)
-        {
-          val1 = ebq_global_val[ebN*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint +
-                                k*nValuesPerQuadraturePoint +
-                                i];
-          val2 = ebqe_val[ebNE*nQuadraturePoints_elementBoundary*nValuesPerQuadraturePoint +
-                          k*nValuesPerQuadraturePoint +
-                          i];
-          if (fabs(val1-val2) > tolerance)
-            {
-              failed = 1;
-              *firstBadIndex = ebNE;
-              return failed;
-            }
-        }
-    }
-  return failed;
 }
 
 void copyFreeUnknownsToGlobalUnknowns(proteus_index_t nDOF2set,

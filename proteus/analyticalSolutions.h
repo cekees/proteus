@@ -48,33 +48,6 @@ extern int diffusionSin3D(
   double *x,
   double *u
 );
-extern int diffusionSin1D_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *u,
-  double *r
-);
-extern int diffusionSin2D_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *u,
-  double *r
-);
-extern int diffusionSin3D_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *u,
-  double *r
-);
 extern int LinearAD_DiracIC(
   int *iwork,
   double *rwork,
@@ -107,14 +80,6 @@ extern int LinearAD_DiracIC_du(
   double *x,
   double *f
 );
-extern int LinearAD_DiracIC_totalVelocity(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double T,
-  double *x,
-  double *f
-);
 extern int LinearAD_SteadyState(
   int *iwork,
   double *rwork,
@@ -131,24 +96,6 @@ extern int LinearADR_Decay_DiracIC(
   double *x,
   double *u
 );
-extern int LinearADR_Decay_DiracIC_dr(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double T,
-  double *x,
-  double *u,
-  double *dr
-);
-extern int LinearADR_Decay_DiracIC_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double T,
-  double *x,
-  double *u,
-  double *r
-);
 extern int LinearADR_Sine(
   int *iwork,
   double *rwork,
@@ -156,56 +103,6 @@ extern int LinearADR_Sine(
   double t,
   double *x,
   double *u
-);
-extern int LinearADR_Sine_advectiveVelocity(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *f
-);
-extern int LinearADR_Sine_diffusiveVelocity(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *f
-);
-extern int LinearADR_Sine_dr(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *u,
-  double *dr
-);
-extern int LinearADR_Sine_du(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *f
-);
-extern int LinearADR_Sine_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *u,
-  double *r
-);
-extern int LinearADR_Sine_totalVelocity(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *x,
-  double *f
 );
 extern int NonlinearAD_SteadyState(
   int *iwork,
@@ -222,24 +119,6 @@ extern int NonlinearADR_Decay_DiracIC(
   double T,
   double *x,
   double *u
-);
-extern int NonlinearADR_Decay_DiracIC_dr(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double T,
-  double *x,
-  double *u,
-  double *dr
-);
-extern int NonlinearADR_Decay_DiracIC_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double T,
-  double *x,
-  double *u,
-  double *r
 );
 extern int NonlinearDAE(
   int *iwork,
@@ -304,42 +183,6 @@ extern int poissonsEquationExp3D(
   double t,
   double *X,
   double *u
-);
-extern int poissonsEquationExp3D_dr(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *X,
-  double *u,
-  double *dr
-);
-extern int poissonsEquationExp1D_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *X,
-  double *u,
-  double *r
-);
-extern int poissonsEquationExp2D_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *X,
-  double *u,
-  double *r
-);
-extern int poissonsEquationExp3D_r(
-  int *iwork,
-  double *rwork,
-  int nPoints,
-  double t,
-  double *X,
-  double *u,
-  double *r
 );
 extern int STflowSphere_P(
   int *iwork,

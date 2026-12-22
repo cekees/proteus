@@ -22,12 +22,6 @@ void jacobi_NR_solve(SuperMatrix *A,
                      double* R, 
                      int *node_order, 
                      double* dX);
-void nl_jacobi_NR_solve(SuperMatrix *A,  
-                        double* R, 
-                        int *node_order, 
-                        double w, 
-                        double tol, 
-                        double* dX);
 void gauss_seidel_NR_prepare(SuperMatrix *A, 
                              double w, 
                              double tol, 

@@ -10,7 +10,6 @@ ctypedef superluWrappers._SuperMatrix SuperMatrix
 cdef extern from "smoothers.h":
     void cjacobi_NR_prepare "jacobi_NR_prepare"(superluWrappers._SuperMatrix *A, double w, double tol, double* M)
     void cjacobi_NR_solve "jacobi_NR_solve"(superluWrappers._SuperMatrix *A, double* M, double* R, int* node_order, double* dX)
-    void cnl_jacobi_NR_solve "nl_jacobi_NR_solve"(superluWrappers._SuperMatrix *A, double* R, int* node_order, double w, double tol, double* dX)
     void cgauss_seidel_NR_prepare "gauss_seidel_NR_prepare"(superluWrappers._SuperMatrix *A, double w, double tol, double* M)
     void cgauss_seidel_NR_solve "gauss_seidel_NR_solve"(superluWrappers._SuperMatrix *A, double *M, double *R, int *node_order, double *dX)
     void cnl_gauss_seidel_NR_solve "nl_gauss_seidel_NR_solve"(superluWrappers._SuperMatrix *A, double *R, int *node_order, double w, double tol, double *dX)

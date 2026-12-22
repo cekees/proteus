@@ -159,50 +159,6 @@ void calculateNumericalDiffusionHJ(proteus_index_t nElements_global,
     }
 }
 
-/**
-   \brief Calculate the shock capturing diffusion for a Hamilton-Jacobi equation at the quadrature  points
- mwf try this with \f$H(\nabla u)\f$ in denominator
-*/
-void calculateNumericalDiffusionHJV2(proteus_index_t nElements_global,
-				     int nQuadraturePoints_element,
-				     char shockCapturing,
-				     double shockCapturingDiffusion,
-				     double* elementDiameter,
-				     double* strong_residual,
-				     double* mt,
-				     double* H,
-				     double* numDiff)
-{
-  int eN,k;
-  double h,num,den=0.0,enorm_h;
-  for(eN=0;eN<nElements_global;eN++)
-    {
-      h = elementDiameter[eN];
-      for (k=0;k<nQuadraturePoints_element;k++)
-        {
-          num = shockCapturingDiffusion*h*fabs(strong_residual[eN*nQuadraturePoints_element+
-                                                           k]); 
-          enorm_h = fabs(H[eN*nQuadraturePoints_element + k]);
-          if(shockCapturing == '1')
-            {
-              den = (fabs(mt[eN*nQuadraturePoints_element+
-                             k]) +
-                     enorm_h)+num*1.0e-8;
-            }
-          else if(shockCapturing == '2')
-            {
-              den = sqrt(mt[eN*nQuadraturePoints_element+
-                            k]
-                         *
-                         mt[eN*nQuadraturePoints_element+
-                            k] 
-                         +
-                         enorm_h*enorm_h) + num*1.0e-8;
-            }
-          numDiff[eN*nQuadraturePoints_element+k] = num/den;
-        }
-    }
-}
  
 void calculateNumericalDiffusion_A_1(proteus_index_t nElements_global,
                                      int nQuadraturePoints_element,

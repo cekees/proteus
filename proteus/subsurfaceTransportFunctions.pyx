@@ -689,89 +689,11 @@ def RE_NCP1_getElementJacobian(numpy.ndarray[DTYPE_t,ndim=1] gravity,#physical q
 #methods for optimized saturation equation 
 ##################################################
 
-def updateMass_weakAvg(numpy.ndarray[DTYPE_t,ndim=2] mt,
-                       numpy.ndarray[DTYPE_t,ndim=3] w,
-                       numpy.ndarray[DTYPE_t,ndim=2] dV,
-                       numpy.ndarray[DTYPE_t,ndim=2] weak_residual):
-   """
-   approximate element mass term as (\bar{c}_e,w_{h,i})_e
-   """
-   cdef proteus_index_t eN
-   cdef int i,k
-   cdef mt_avg,vol
-   for eN in range(mt.shape[0]):
-      mt_avg = 0.0
-      vol    = 0.0
-      for k in range(mt.shape[1]):
-         mt_avg += dV[eN,k]*mt[eN,k]
-         vol += dV[eN,k]
-      mt_avg /= vol
-      for i in range(weak_residual.shape[1]):
-          #cek hack, seems like cython needed some help figuring out that the rvalue was a float
-          weak_residual[eN,i] += float(mt_avg*w[eN,k,i]*dV[eN,k])
-def updateMassJacobian_weakAvg(numpy.ndarray[DTYPE_t,ndim=2] dmt,
-                               numpy.ndarray[DTYPE_t,ndim=3] w,
-                               numpy.ndarray[DTYPE_t,ndim=3] v,
-                               numpy.ndarray[DTYPE_t,ndim=2] dV,
-                               numpy.ndarray[DTYPE_t,ndim=3] jacobian_weak_residual):
-   """
-   approximate element mass Jacobian term as (\pd{\bar{c}_e}{u_j},w_{h,i})_e
-   """
-   cdef proteus_index_t eN
-   cdef int i,j,k
-   cdef double dmtj_avg,vol
-   for eN in range(dmt.shape[0]):
-      vol = 0.0 #should I save a loop? 
-      for k in range(dmt.shape[1]):
-         vol += dV[eN,k]
-      for i in range(w.shape[2]):
-         for j in range(v.shape[2]):
-            dmtj_avg = 0.0
-            for k in range(dmt.shape[1]):
-               dmtj_avg += dV[eN,k]*dmt[eN,k]*v[eN,k,j]
-            dmtj_avg /= vol
-            jacobian_weak_residual[eN,i,j] += dmtj_avg*w[eN,k,i]*dV[eN,k]
 
 ########################################################################
 #ELLAM
 ########################################################################
-def calculateNormalFlux(numpy.ndarray[DTYPE_t,ndim=4] v,
-                        numpy.ndarray[DTYPE_t,ndim=4] n,
-                        numpy.ndarray[DTYPE_t,ndim=3] dS,
-                        numpy.ndarray[DTYPE_t,ndim=2] flux):
-   
-   cdef proteus_index_t eN,ebN
-   cdef int kb
-   cdef double integral
-   for eN in range(n.shape[0]):
-      for ebN in range(n.shape[1]):
-         integral = 0.0
-         for kb in range(n.shape[2]):
-            for I in range(n.shape[3]):
-               integral += v[eN,ebN,kb,I]*n[eN,ebN,kb,I]*dS[eN,ebN,kb]
-         flux[eN,ebN] = integral
 
-def computeSimpleCharacteristicVelocityFromElementVelocity(numpy.ndarray[DTYPE_t,ndim=3] df,
-                                                           numpy.ndarray[DTYPE_t,ndim=3] characteristic_velocity,
-                                                           numpy.ndarray[DTYPE_t,ndim=2] dm,
-                                                           numpy.ndarray[DTYPE_t,ndim=2] dV):
-
-   """
-   simple approximation for \lambda = df/\bar{dm} using \bar{dm} = \frac{1}{\Omega_e} \int_{\Omega_e} dm dV
-   """
-   cdef proteus_index_t eN
-   cdef int k,I
-   cdef double omega_e, vol_e
-
-   for eN in range(dm.shape[0]):
-      omega_e = 0.0
-      vol_e = 0.0
-      for k in range(dm.shape[1]):
-         vol_e   += dV[eN,k]
-         omega_e += dV[eN,k]*dm[eN,k]
-      for k in range(df.shape[1]):
-         for I in range(df.shape[2]):
-            characteristic_velocity[eN,k,I] = df[eN,k,I]*vol_e/(omega_e+1.0e-12)
             
 def computeSimpleCharacteristicVelocityFromVelocityDOFs(numpy.ndarray[DTYPE_t,ndim=1] df_dofs,
                                                         numpy.ndarray[DTYPE_t,ndim=1] characteristic_velocity_dofs,
@@ -882,59 +804,7 @@ def rotatingGaussianElementVelocityEval4(int transient,
                   v[eN,ebN,k,0]=2.0*pi*(x[eN,ebN,k,1]-xc)
                   v[eN,ebN,k,1]=2.0*pi*(yc-x[eN,ebN,k,0])
       
-def helicalElementVelocityEval3(int transient,
-                                double t,
-                                double tForReversal,
-                                double clock,
-                                double zVelocity,
-                                double xc, double yc,
-                                numpy.ndarray[DTYPE_t,ndim=3] x,
-                                numpy.ndarray[DTYPE_t,ndim=3] v):
-   cdef proteus_index_t eN
-   cdef int k
-   cdef double pi
-   pi = M_PI
-   if transient == 1:
-      for eN in range(x.shape[0]):
-         for k in range(x.shape[1]):
-            v[eN,k,0]=2.0*pi*(x[eN,k,1]-xc)
-            v[eN,k,1]=2.0*pi*(yc-x[eN,k,0])
-            v[eN,k,2]=zVelocity
-            v[eN,k,:]*=clock*cos(pi*t/(tForReversal*2.0))
-   else:
-      for eN in range(x.shape[0]):
-         for k in range(x.shape[1]):
-            v[eN,k,0]=2.0*pi*(x[eN,k,1]-xc)
-            v[eN,k,1]=2.0*pi*(yc-x[eN,k,0])
-            v[eN,k,2]=zVelocity
       
-def helicalElementVelocityEval4(int transient,
-                                double t,
-                                double tForReversal,
-                                double clock,
-                                double zVelocity,
-                                double xc, double yc,
-                                numpy.ndarray[DTYPE_t,ndim=4] x,
-                                numpy.ndarray[DTYPE_t,ndim=4] v):
-   cdef proteus_index_t eN,ebN
-   cdef int k
-   cdef double pi
-   pi = M_PI
-   if transient == 1:
-      for eN in range(x.shape[0]):
-         for ebN in range(x.shape[1]):
-            for k in range(x.shape[2]):
-               v[eN,ebN,k,0]=2.0*pi*(x[eN,ebN,k,1]-xc)
-               v[eN,ebN,k,1]=2.0*pi*(yc-x[eN,ebN,k,0])
-               v[eN,ebN,k,2]=zVelocity
-               v[eN,ebN,k,:]*=clock*cos(pi*t/(tForReversal*2.0))
-   else:
-      for eN in range(x.shape[0]):
-         for ebN in range(x.shape[1]):
-            for k in range(x.shape[2]):
-               v[eN,ebN,k,0]=2.0*pi*(x[eN,ebN,k,1]-xc)
-               v[eN,ebN,k,1]=2.0*pi*(yc-x[eN,ebN,k,0])
-               v[eN,ebN,k,2]=zVelocity
       
 def vortexElementVelocityEval3(double t,
                                numpy.ndarray[DTYPE_t,ndim=3] x,
