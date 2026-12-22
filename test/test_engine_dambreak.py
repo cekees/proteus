@@ -187,3 +187,16 @@ def test_pro_run_engine_flag_on_an_so_module_says_what_it_leaves_to_proteus(tmp_
     assert "useMetrics 0" in report["ncls"]
     assert "epsFact_redist: the deck sets 0.33, the spec states 0.75" in report["rdls"]
     assert "left to proteus" not in report["mcorr"]
+
+
+@pytest.mark.parametrize("engine", ["on", "check"])
+def test_pro_run_engine_flag_on_a_two_phase_spec(tmp_path, engine):
+    """pro run SPEC.ymf --engine: DispatchRun builds the TwoPhaseFlowProblem, which starts with the requested choices."""
+    work = tmp_path / "dispatch"
+    shutil.copytree(os.path.join(HERE, "dispatch"), str(work))
+    report = _report_lines(_pro_run(work, "dambreak_short.ymf", "--engine", engine))
+    assert set(report) == set(MODELS)
+    for line in report.values():
+        calls, answered = [int(v) for v in line.replace(",", " ").split() if v.isdigit()][:2]
+        assert calls > 0 and answered == calls, line
+        assert ("worst relative difference" in line) is (engine == "check"), line

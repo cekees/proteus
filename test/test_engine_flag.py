@@ -106,6 +106,29 @@ def test_ymf_run_takes_the_flag_and_refuses_it_with_check(tmp_path):
     assert EngineSwitch.requested() is None                                     # nothing was requested by a refused command line
 
 
+def test_an_adr_run_says_the_engine_does_not_answer_it_yet(monkeypatch, capsys, tmp_path):
+    """ymfrun.solve is the ADR path: with the engine requested it prints one note and goes on as with --engine off."""
+    from proteus import ADRProblem, runtime
+    from proteus.cli import ymfrun
+
+    class Reached(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Reached
+    monkeypatch.setattr(runtime, "start", lambda *a, **k: None)
+    monkeypatch.setattr(ymfrun, "run_arguments", lambda *a, **k: {"stabilization": "supg"})
+    monkeypatch.setattr(ymfrun, "with_paths_from", lambda problem, base: problem)
+    monkeypatch.setattr(ADRProblem, "run", stop)
+    for words, noted in (("on", True), ("vof=check", True), ("off", False), (None, False)):
+        EngineSwitch._REQUEST[0] = words
+        with pytest.raises(Reached):
+            ymfrun.solve({}, object(), "adr", {}, str(tmp_path), "x", False, {}, opts=object())
+        out = capsys.readouterr().out
+        assert ("an ADR run, which the engine does not answer yet" in out) is noted, (words, out)
+    EngineSwitch._REQUEST[0] = None
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the proxy around a kernel that keeps state between calls (MCorr.h's gf.useExact, set by its residual and read by elementSolve)
 
