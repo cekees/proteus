@@ -46,7 +46,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Warray-bounds"
 #endif
-#include "../../proteus/equivalent_polynomials.h"
+#include "equivalent_polynomials.h"
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #endif

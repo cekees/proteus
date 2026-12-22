@@ -10,6 +10,7 @@ on:
     paths:
       - 'experimental/adrh/**'
       - 'proteus/Quadrature.py'
+      - 'proteus/equivalent_polynomials*.h'   # vendored in experimental/adrh (cmake/check_sources.py)
       - '.github/workflows/adrh.yml'
   pull_request:
     # fork overlay: ready_for_review / converted_to_draft switch between the draft and the full set of legs
@@ -17,6 +18,7 @@ on:
     paths:
       - 'experimental/adrh/**'
       - 'proteus/Quadrature.py'
+      - 'proteus/equivalent_polynomials*.h'   # vendored in experimental/adrh (cmake/check_sources.py)
       - '.github/workflows/adrh.yml'
   # nightly device run (the gpu job below); the CPU job runs on pushes and pull requests
   schedule:
@@ -76,6 +78,8 @@ jobs:
         run: >
           conda install -y -c conda-forge --override-channels
           cmake ninja compilers pybind11 numpy scipy kokkos
+      - name: The library is self-contained and its vendored headers are proteus's
+        run: python experimental/adrh/cmake/check_sources.py
       - name: Configure
         working-directory: experimental/adrh
         run: >
@@ -145,8 +149,23 @@ jobs:
         shell: bash -el {0}
     steps:
       - uses: actions/checkout@v4
-      - name: The GPU
-        run: nvidia-smi || true
+      # The Kokkos architecture is set here: the Actions variable ADRH_GPU_ARCH when it is set, otherwise the one of the runner's GPU
+      # (nvidia-smi's compute capability; TURING75 if it cannot be read), and shown in the build step's name. GitHub does not evaluate
+      # the job's name when the job is skipped, so the expression in `name:` above shows up as literal text in the checks of every
+      # pull request that skips it: that name should become plain text (one line, changed on main and on the fork's dev together).
+      - name: The GPU and its Kokkos architecture
+        env:
+          ARCH_VAR: ${{ vars.ADRH_GPU_ARCH }}
+        run: |
+          nvidia-smi || true
+          cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n 1 | tr -d ' ')
+          case "$cc" in
+            7.0) a=VOLTA70 ;; 7.2) a=VOLTA72 ;; 7.5) a=TURING75 ;; 8.0) a=AMPERE80 ;; 8.6) a=AMPERE86 ;; 8.7) a=AMPERE87 ;;
+            8.9) a=ADA89 ;; 9.0) a=HOPPER90 ;; 10.0) a=BLACKWELL100 ;; 12.*) a=BLACKWELL120 ;; *) a= ;;
+          esac
+          arch=${ARCH_VAR:-${a:-TURING75}}
+          echo "compute capability ${cc:-unknown} (from the GPU: ${a:-none}; ADRH_GPU_ARCH: ${ARCH_VAR:-unset}) -> Kokkos_ARCH_$arch"
+          echo "KOKKOS_ARCH=$arch" >> "$GITHUB_ENV"
       - name: Set up conda environment
         uses: conda-incubator/setup-miniconda@v3
         with:
@@ -160,9 +179,9 @@ jobs:
           conda install -y -c conda-forge --override-channels
           cmake ninja "gxx_${{ runner.arch == 'ARM64' && 'linux-aarch64' || 'linux-64' }}=14" pybind11 numpy scipy
           "cuda-nvcc=12.9" cuda-cudart-dev cuda-driver-dev "cuda-version=12.9"
-      - name: Build Kokkos (OpenMP + CUDA) and the ADRH modules
+      - name: Build Kokkos (OpenMP + CUDA ${{ env.KOKKOS_ARCH }}) and the ADRH modules
         working-directory: experimental/adrh
-        run: sh build_kokkos_cuda.sh "${{ vars.ADRH_GPU_ARCH || 'TURING75' }}"
+        run: sh build_kokkos_cuda.sh "$KOKKOS_ARCH"
       - name: Test
         working-directory: experimental/adrh
         run: ctest --test-dir gpu-build/adrh-build --output-on-failure -E kokkos_richards_nd_test
