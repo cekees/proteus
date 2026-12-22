@@ -129,6 +129,9 @@ adrh_test(gen_rans2p3d_test adrh_gen rans2p3d_test.py)
 adrh_test(gen_engine_level_test adrh_gen engine_level_test.py)
 # VOF and NCLS answered by the C++ driver (driver.cpp) against proteus's kernels on the damBreak fixtures and against the numpy layer
 adrh_test(gen_engine_driver_test adrh_gen engine_driver_test.py)
+# RANS2P in runs (engine_rans2p.py): the glue's residual and Jacobian calls against proteus's recorded calls on the 2D and 3D fixtures, the 3D lag
+# states and every refusal by name
+adrh_test(gen_engine_rans2p_test adrh_gen engine_rans2p_test.py)
 if(tests_kokkos)
   # the Kokkos kernels reproduce the host kernels' bits (golden.py's inputs are fixed)
   adrh_test(kokkos_matches_host adrh_proto golden.py against adrh_kokkos)
@@ -141,3 +144,8 @@ if(tests_kokkos AND ADRH_EXPECT_SPACE)
            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
   set_tests_properties(kokkos_default_space PROPERTIES ENVIRONMENT "KOKKOS_NUM_THREADS=2;OMP_WAIT_POLICY=passive")
 endif()
+
+# install rules and the exported package adrh::headers (setup.py's build_adrh step, scikit-build-core and the PETSc BuildSystem package all build
+# through them); deferred to the end of the directory, so it adds nothing to the targets above. include_guard: -DCMAKE_PROJECT_adrh_INCLUDE=...
+# still works and does not include it twice
+include(cmake/package.cmake)
