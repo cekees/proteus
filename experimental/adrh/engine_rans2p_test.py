@@ -185,9 +185,36 @@ def refusals(d):
     say('the Jacobian names the refusal too', 0.0 if 'useExact' in jac.refused(dd) else 1.0)
 
 
+def one_call_vs_numpy(path, label):
+    """The one C++ call (rans2p_engine.h) against the numpy layer it replaced (ENGINE_RANS2P=numpy): every output of both calls."""
+    out = {}
+    for mode in ('numpy', 'driver'):
+        os.environ['ENGINE_RANS2P'] = mode
+        d, f = call_arguments(path)
+        res, jac = engine_rans2p.make(adrh)
+        os.environ.pop('ENGINE_RANS2P')
+        if mode == 'driver' and not res.one_call:
+            say('%s: the module has rans2p_engine' % label, 1.0)
+            return
+        res(d)
+        jac(d)
+        out[mode] = d
+    a, b = out['driver'], out['numpy']
+    nS = a['mesh_l2g'].shape[1] - 1
+    ebN = a['exteriorElementBoundariesArray']
+    for k in ('globalResidual', 'globalJacobian', 'elementResidual_p_save', 'q_numDiff_u', 'q_cfl', 'q_rho', 'q_dV', 'q_dV_last', 'q_mom_u_acc'):
+        say('%s one call vs numpy layer: %s' % (label, k), rel(a[k], b[k]), 1e-13)
+    for k in ('q_velocity', 'q_mass_adv', 'ebqe_velocity'):
+        say('%s one call vs numpy layer: %s' % (label, k), rel(a[k][..., :nS], b[k][..., :nS]), 1e-13)
+    say('%s one call vs numpy layer: flux' % label, rel(a['flux'][ebN], b['flux'][ebN]), 1e-13)
+
+
 def main():
     d2, f2 = against_proteus(os.path.join(HERE, 'rans2p_damBreak_he0.05.npz'), 'RANS2P 2D (damBreakLevelSet he=0.05)')
     d3, f3 = against_proteus(os.path.join(HERE, 'rans2p3d_damBreak_he0.4.npz'), 'RANS2P 3D (damBreakLevelSet3D he=0.4)')
+    print('the one C++ call against the numpy layer:')
+    one_call_vs_numpy(os.path.join(HERE, 'rans2p_damBreak_he0.05.npz'), '2D')
+    one_call_vs_numpy(os.path.join(HERE, 'rans2p3d_damBreak_he0.4.npz'), '3D')
     print('3D lag states (gravity along z), plain and porous (theta = 1):')
     lag_states(d3, f3)
     print('refusals, 2D and 3D:')

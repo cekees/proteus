@@ -1,7 +1,10 @@
 """RANS2P's residual and Jacobian calls in a real run, 2D and 3D: the kernel's `calculateResidual(args)` / `calculateJacobian(args)`
 (proteus/kernels/RANS2P.h through `cRANS2P2D_base` and `cRANS2P_base`) answered by the generated flow functors (vms.h for the element
 integrals, vms_faces.h for the exterior faces), from the arguments proteus hands the kernel (a dict of the call's arrays and scalars).
-It plays the role engine_scalar.py and engine_level.py play for the level-set four; engine-2's C++ driver folds it in.
+It plays the role engine_scalar.py and engine_level.py play for the level-set four. Since engine-2 (row B1) each call is one C++ call,
+`adrh.rans2p_engine` (rans2p_engine.h around rans2p_vms.h): gather, element, faces and scatter in one loop, the residual call with no
+derivative; this module keeps the decision (`supported`, the functor of the lag state) and, with ENGINE_RANS2P=numpy, the numpy layer
+over vms_element / vms_faces that the C++ call replaced (the reference of engine_rans2p_test.py).
 
 THE INTERFACE (narrow, so that the driver can take it over):
 
@@ -35,6 +38,7 @@ viscosity or gravity than the spec's, the conservative form, a moving domain, RB
 particles, a solid (phi_solid), useExact, pressure projection, normalize_pressure, forces, an eddy viscosity, a mesh velocity, higher
 order spaces, mixed spaces, a non-symmetric weak Dirichlet condition.
 """
+import os
 import time
 
 import numpy as np
@@ -93,7 +97,8 @@ def make(adrh, kernel='flow_proteus'):
         if not np.array_equal(np.asarray(d['g']).ravel()[:nS], GRAVITY[nS]):
             return False, 'gravity is not the spec\'s'
         for c in COMPS[:nS + 1]:
-            if not set(np.unique(d['isDOFBoundary_' + c])) <= {0, 1}:
+            f = np.asarray(d['isDOFBoundary_' + c])
+            if f.size and not ((f == 0) | (f == 1)).all():
                 return False, 'a boundary flag other than 0 or 1'
         return True, ''
 
@@ -173,7 +178,30 @@ def make(adrh, kernel='flow_proteus'):
         return eN, ebN, sel, R[:, perm], J[:, perm][:, :, :, perm], flux, vel
 
     # ---------------------------------------------------------------------------------------------------- the two calls
+    # the C++ call (rans2p_engine.h: gather, element, faces and scatter in one loop, no derivative in the residual call) when the module
+    # has it; ENGINE_RANS2P=numpy keeps the numpy layer below (vms_element / vms_faces over the whole arrays), the reference it replaced
+    one_call = hasattr(adrh, 'rans2p_engine') and os.environ.get('ENGINE_RANS2P', 'driver') != 'numpy'
+
+    def call(d, jac, stats):
+        t0 = time.perf_counter()
+        ok, why = supported(d)
+        if not ok:
+            raise ValueError('RANS2P engine: refused (%s)' % why)
+        name = functor(d)
+        nS = d['mesh_l2g'].shape[1] - 1
+        t1 = time.perf_counter()
+        adrh.rans2p_engine(name, nS, jac, d if isinstance(d, dict) else dict(d))
+        t2 = time.perf_counter()
+        clock['functor'] += t2 - t1
+        stats['answered'] += 1
+        if not jac:
+            stats['by_functor'][name] = stats['by_functor'].get(name, 0) + 1
+        stats['seconds'] += t2 - t0
+        stats['functor_seconds'] += t2 - t1
+
     def residual(d):
+        if one_call:
+            return call(d, False, res_stats)
         t0, f0 = time.perf_counter(), clock['functor']
         ok, why = supported(d)
         if not ok:
@@ -216,6 +244,8 @@ def make(adrh, kernel='flow_proteus'):
         res_stats['functor_seconds'] += clock['functor'] - f0
 
     def jacobian(d):
+        if one_call:
+            return call(d, True, jac_stats)
         t0, f0 = time.perf_counter(), clock['functor']
         ok, why = supported(d)
         if not ok:
@@ -257,6 +287,7 @@ def make(adrh, kernel='flow_proteus'):
     residual.stats = res_stats
     residual.clock = clock
     residual.force = force
+    residual.one_call = jacobian.one_call = one_call
     jacobian.supported = supported
     jacobian.refuse = refused_for(jac_stats)
     jacobian.stats = jac_stats

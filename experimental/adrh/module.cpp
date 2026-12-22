@@ -18,6 +18,7 @@
 // ones, adrh_proto. A generated functor exists for the dimensions the spec was read in (`available`).
 #ifdef ADRH_GENERATED
 #include "generated.h"
+#include "rans2p_engine.h"     // RANS2P: the engine's one-call residual and Jacobian (engine-2 B1)
 #define ADRH_MODULE_NAME adrh_gen
 template <int nS> using VOFFunctor = adrh::generated::VOFCoefficients<nS>;
 template <int nS> using NCLSFunctor = adrh::generated::NCLSCoefficients<nS>;
@@ -1114,6 +1115,51 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       if (kernel == "porous_flow_sc_alias") return run(PorousFlowScAlias<nS>{});
       throw std::invalid_argument("no generated flow kernel " + kernel);
     });
+  });
+  // RANS2P's residual or Jacobian call in one C++ call (rans2p_engine.h, engine-2 B1): kernel is the functor engine_rans2p.py chose
+  // (lag state, porosity, _gz in 3D), d the kernel's argument dict (the Jacobian's merged with its residual call's). Writes what
+  // engine_rans2p.py's docstring lists; the residual call forms no derivative.
+  m.def("rans2p_engine", [](const std::string &kernel, int nd, bool jacobian, py::dict d) {
+    auto go = [&](auto spaceTag) -> bool {
+      using S = decltype(spaceTag);
+      constexpr int nS = S::nS;
+      auto run = [&](const auto &coef) -> bool {
+        using Co = std::decay_t<decltype(coef)>;
+        if constexpr (!adrh::Available<Co>::value) return false;
+        else if constexpr (!Co::facesAvailable) return false;
+        else
+        {
+          if (jacobian) adrh::rans2p_call<Co, S, true>(d);
+          else adrh::rans2p_call<Co, S, false>(d);
+          return true;
+        }
+      };
+      if constexpr (nS == 2)
+      {
+        if (kernel == "flow_proteus") return run(FlowProteus<2>{});
+        if (kernel == "flow_unlagged") return run(FlowUnlagged<2>{});
+        if (kernel == "flow_alias") return run(FlowAlias<2>{});
+        if (kernel == "flow_sc_alias") return run(FlowScAlias<2>{});
+        if (kernel == "porous_flow_proteus") return run(PorousFlowProteus<2>{});
+        if (kernel == "porous_flow_unlagged") return run(PorousFlowUnlagged<2>{});
+        if (kernel == "porous_flow_alias") return run(PorousFlowAlias<2>{});
+        if (kernel == "porous_flow_sc_alias") return run(PorousFlowScAlias<2>{});
+      }
+      else
+      {
+        if (kernel == "flow_proteus_gz") return run(FlowProteusGz<3>{});
+        if (kernel == "flow_unlagged_gz") return run(FlowUnlaggedGz<3>{});
+        if (kernel == "flow_alias_gz") return run(FlowAliasGz<3>{});
+        if (kernel == "flow_sc_alias_gz") return run(FlowScAliasGz<3>{});
+        if (kernel == "porous_flow_proteus_gz") return run(PorousFlowProteusGz<3>{});
+        if (kernel == "porous_flow_unlagged_gz") return run(PorousFlowUnlaggedGz<3>{});
+        if (kernel == "porous_flow_alias_gz") return run(PorousFlowAliasGz<3>{});
+        if (kernel == "porous_flow_sc_alias_gz") return run(PorousFlowScAliasGz<3>{});
+      }
+      return false;
+    };
+    const bool ok = nd == 2 ? go(adrh::P1Simplex<2>{}) : nd == 3 ? go(adrh::P1Simplex<3>{}) : false;
+    if (!ok) throw std::invalid_argument("rans2p_engine: no generated flow functor " + kernel + " with faces in " + std::to_string(nd) + "D");
   });
   // The exterior faces of the generated flow functor (vms_faces.h): xn (nF, nD, 3) and u (nF, nc, nD) of each face's element (the
   // functor's component order), faceLocal (nF), xi (nFaces_ref, nQf, nS), qwf (nQf), ff (nF, nQf, VMSFaceFields::nFields: the functor's
