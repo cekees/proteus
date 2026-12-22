@@ -25,7 +25,9 @@ import warnings
 import numpy
 
 from proteus import DispatchTable as table
+from proteus import DispatchGeometry as geometry
 from proteus.Dispatch import DispatchError, resolve
+from proteus.DispatchGeometry import stored_element_size
 from ymf import vocabulary as vocab
 
 __all__ = ["RealizeError", "Realized", "realize", "precheck", "tank_sides", "two_phase", "shallow_water",
@@ -417,59 +419,40 @@ TANK2D_FLAGS = {"y-": 1, "x+": 2, "y+": 3, "x-": 4}
 TANK3D_FLAGS = {"z-": 1, "x-": 2, "y+": 3, "x+": 4, "y-": 5, "z+": 6}
 
 
+#: what a hand-built domain's two-phase boundary asks for (C5 R2's raw tag-keyed conditions)
+POLYGON_BOUNDARY = ("a hand-built (kind: piecewise_linear) domain is built (proteus.DispatchGeometry), and the "
+                    "two-phase realizer sets BC_RANS setters on the sides of a box tank only: boundary conditions "
+                    "by mesh tag of a hand-built domain are C5 R2's (the decks' raw pressure_DBC / vel_u_DBC "
+                    "dicts); run the deck with pro run MODEL.py")
+
+
 def _stored(split):
     """The prefix of the stored mesh the domain names (``kind: file, format: tetgen``: ``<prefix>.node``, ``.ele``,
-    ``.edge``, as triangle writes them and as the decks read them with ``genMesh=False``), or None for a box
-    that is meshed. Refused for any other region."""
-    region = split["domain"].get("region")
-    if region is None:
-        return None
-    if region.get("kind") != "file" or region.get("format") != "tetgen":
-        raise RealizeError("the realizer builds a box domain, or reads a stored triangle/tetgen mesh (kind: file, "
-                           "format: tetgen); this one is a %s region%s"
-                           % (region.get("kind"), " in format %s" % region["format"] if region.get("format") else ""))
-    prefix = region["path"]
-    if prefix.endswith((".node", ".ele")):
-        prefix = os.path.splitext(prefix)[0]
-    if split["domain"].get("lower") is None:
-        raise RealizeError("a stored mesh is realized as the tank of its box: state the file domain's bounds "
-                           "(bounds: {lower, upper})")
-    return prefix
+    ``.edge`` or ``.face``, as triangle and TetGen write them and as the decks read them with ``genMesh=False``), or
+    None for a domain that is meshed. Refused (:class:`RealizeError`) for any region the realizer does not build
+    (:func:`proteus.DispatchGeometry.region_kind`)."""
+    try:
+        return geometry.stored_prefix(split)
+    except geometry.GeometryError as e:
+        raise RealizeError(str(e)) from None
 
 
-def stored_element_size(prefix):
-    """The element size of a stored triangle mesh: the longest edge of its elements, which is what Proteus's
-    ``mesh.h`` is. (A mesh that is already made has no h to state; the run's tolerances and regularization widths
-    read the size, so it is measured.)"""
-    import numpy
-
-    def rows(suffix):
-        with open(prefix + suffix) as f:
-            lines = [l.split("#")[0].split() for l in f]
-        lines = [l for l in lines if l]
-        return lines[0], lines[1:]
-    head, nodes = rows(".node")
-    dim = int(head[1])
-    x = numpy.array([[float(v) for v in l[1:1 + dim]] for l in nodes[:int(head[0])]])
-    first = int(nodes[0][0])
-    head, elements = rows(".ele")
-    cells = numpy.array([[int(v) - first for v in l[1:1 + int(head[1])]] for l in elements[:int(head[0])]])
-    longest = 0.0
-    for a in range(cells.shape[1]):
-        for b in range(a + 1, cells.shape[1]):
-            longest = max(longest, float(numpy.linalg.norm(x[cells[:, a]] - x[cells[:, b]], axis=1).max()))
-    return longest
+def _kind(split):
+    """``box``, ``stored`` or ``polygon``: how the domain is built (:func:`proteus.DispatchGeometry.region_kind`)."""
+    try:
+        return geometry.region_kind(split)
+    except geometry.GeometryError as e:
+        raise RealizeError(str(e)) from None
 
 
 def _box(split):
-    """(lower, upper) of a 2-D box domain, or of the bounds of a stored mesh's file domain; refused otherwise."""
-    _stored(split)
+    """(lower, upper) of a box domain, of the bounds of a stored mesh's file domain, or of the bounding box of a
+    hand-built region; refused otherwise."""
+    _kind(split)
     domain_data = split["domain"]
     lower, upper = [float(v) for v in domain_data["lower"]], [float(v) for v in domain_data["upper"]]
     if len(lower) not in (2, 3):
         raise RealizeError("the realizer builds 2-D and 3-D boxes; this domain is %d-D" % len(lower))
-    if len(lower) == 3 and _stored(split) is not None:
-        raise RealizeError("a stored mesh is read for a 2-D tank so far (the flags of Tank2D); this domain is 3-D")
     return lower, upper
 
 
@@ -694,17 +677,25 @@ def _cut_tank2d(tank, sides):
     tank.segments, tank.segmentFlags = np.array(segments), np.array(segment_flags)
 
 
-def _tank(split, he, name, outdir, comm):
+def _tank(split, he, name, outdir, comm, cells=None):
     """The SpatialTools tank of the domain's box (Tank2D meshed by triangle, Tank3D by TetGen), its sides' BC_RANS set by
-    :func:`tank_sides`, at element size ``he`` (Proteus's convention, ADRProblem.mesh_constraint), or its stored mesh."""
+    :func:`tank_sides`, at element size ``he`` (Proteus's convention, ADRProblem.mesh_constraint), or its stored mesh
+    (2-D or 3-D). With ``cells`` (per axis) the tank sits on a ``RectangularDomain`` meshed as a structured triangle
+    mesh of that many cells (:func:`proteus.DispatchGeometry.structured_options`), as the decks that give ``nnx``
+    do; ``he`` is then the node spacing along x."""
     from proteus import Domain
     from proteus import SpatialTools as st
     from proteus.ADRProblem import mesh_constraint
+    if _kind(split) == "polygon":
+        raise RealizeError(POLYGON_BOUNDARY)
     sides = tank_sides(split)
     lower, upper = _box(split)
     size = [u - l for u, l in zip(upper, lower)]
     dim = len(lower)
-    domain = Domain.PlanarStraightLineGraphDomain() if dim == 2 else Domain.PiecewiseLinearComplexDomain()
+    if cells is not None:
+        domain = Domain.RectangularDomain(L=size, x=lower)
+    else:
+        domain = Domain.PlanarStraightLineGraphDomain() if dim == 2 else Domain.PiecewiseLinearComplexDomain()
     coords = None if all(v == 0.0 for v in lower) else [(u + l) / 2.0 for u, l in zip(upper, lower)]
     tank = (st.Tank2D if dim == 2 else st.Tank3D)(domain, tuple(size), coords)
     if dim == 2:
@@ -720,13 +711,19 @@ def _tank(split, he, name, outdir, comm):
     domain.MeshOptions.triangleOptions = mesh_constraint(he, dim)
     if dim == 2:
         domain.MeshOptions.triangleFlag = 0
+    if cells is not None:
+        try:
+            geometry.structured_options(domain, lower, upper, cells)
+        except geometry.GeometryError as e:
+            raise RealizeError(str(e)) from None
+        domain.MeshOptions.genMesh = True
+        return domain, record
     stored = _stored(split)
     if stored is not None:
         # a stored mesh, read as the decks read theirs with genMesh=False; its flags are the tank's (tank_sides
         # chose each side's setter from them), he the element size it was made at
-        for suffix in (".node", ".ele"):
-            if not os.path.exists(stored + suffix):
-                raise RealizeError("the stored mesh %s%s does not exist" % (stored, suffix))
+        for missing in geometry.stored_files(stored, dim):
+            raise RealizeError("the stored mesh %s does not exist" % (missing,))
         domain.MeshOptions.genMesh = False
         domain.polyfile = os.path.abspath(stored)
         return domain, record
@@ -964,15 +961,28 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1, petsc_file=
     import proteus.TwoPhaseFlow.TwoPhaseFlowProblem as TpFlow
     entry = _entry(doc, found.discretization)
     stored = _stored(split)
-    if stored is None and "h" not in realization:
-        raise RealizeError("%s: the two-phase realizer meshes the tank by element size; give mesh: {h: ...}"
-                           % found.discretization)
-    he = stored_element_size(stored) if stored is not None else float(realization["h"])
+    cells = None
+    if stored is not None:
+        if "h" in realization or "cells" in realization:
+            raise RealizeError("%s: a stored mesh is read as it is (mesh: {levels: 1} only)" % found.discretization)
+    elif ("h" in realization) == ("cells" in realization):
+        raise RealizeError("%s: the two-phase realizer meshes the tank by element size (triangle or TetGen) or, in 2-D, "
+                           "by cells per side (the decks' structured nnx, nny); give mesh: {h: ...} or mesh: "
+                           "{cells: ...}" % found.discretization)
     if int(realization.get("levels", 1)) != 1:
         raise RealizeError("%s: mesh levels > 1 are not wired up for a split discretization" % found.discretization)
+    if "cells" in realization:
+        lower, upper = _box(split)
+        try:
+            cells = geometry.cells_of(realization, len(lower))
+            he = geometry.structured_spacing(lower, upper, cells)
+        except geometry.GeometryError as e:
+            raise RealizeError("%s: %s" % (found.discretization, e)) from None
+    else:
+        he = stored_element_size(stored) if stored is not None else float(realization["h"])
     comm = Comm.get()
     dim = split["dim"]
-    domain, sides = _tank(split, he, name, outdir, comm)
+    domain, sides = _tank(split, he, name, outdir, comm, cells)
     final_time, outputs = _time(split, entry)
     solver, direct = _linear_solver(entry, ranks)      # the kind, and what does it
     values = _two_phase_values(doc, dim, found)
@@ -1006,7 +1016,8 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1, petsc_file=
     subs = {s["name"]: s for s in split["subproblems"]}
     record = {"boundary": sides, "initial": {}, "system": {
         "mesh": ("stored %s, h = %g" % (_stored(split), he)) if _stored(split) is not None else
-        "triangle, h = %g" % he,
+        "structured, %s nodes" % " x ".join(str(c + 1) for c in cells) if cells is not None else
+        ("triangle" if dim == 2 else "tetgen") + ", h = %g" % he,
         "final_time": final_time, "outputs": outputs, "linear_solver": "%s (%s)" % (solver, direct),
         **{k: values[k] for k in ("rho_0", "nu_0", "rho_1", "nu_1", "gravity", "surface_tension")},
         **{k: found.system[k] for k in ("dt_init", "dt_fixed") if k in found.system},
@@ -1375,6 +1386,8 @@ def precheck(doc, found, split, ranks=None):
     check_run_words(_entry(doc, found.discretization), found)
     if found.family == "two_phase_level_set":
         weak_penalties(split, found)
+        if _kind(split) == "polygon":
+            raise RealizeError(POLYGON_BOUNDARY)
         tank_sides(split)
         _two_phase_values(doc, split["dim"], found)
         _linear_solver(_entry(doc, found.discretization), ranks)
@@ -1400,18 +1413,24 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_f
     models = table.SHALLOW_WATER_MODELS[model.module]
     entry = _entry(doc, found.discretization)
     stored = _stored(split)
+    polygon = _kind(split) == "polygon"
     if stored is not None:
         if "h" in realization or "cells" in realization or int(realization.get("levels", 1)) != 1:
             raise RealizeError("%s: a stored mesh is read as it is, one level (mesh: {levels: 1})"
                                % found.discretization)
+    elif polygon:
+        if "h" not in realization or "cells" in realization or int(realization.get("levels", 1)) != 1:
+            raise RealizeError("%s: a hand-built domain (kind: piecewise_linear) is meshed by triangle at element "
+                               "size h, one level; give mesh: {h: ...}" % found.discretization)
     elif ("h" in realization) == ("cells" in realization) or int(realization.get("levels", 1)) != 1:
         raise RealizeError("%s: the shallow-water realizer meshes the box by cells per side (SWFlow's structured "
                            "mesh) or by element size (triangle), one level; give mesh: {cells: ...} or "
                            "mesh: {h: ...}" % found.discretization)
     structured = "cells" in realization
     dim = split["dim"]
-    if dim != 2 or (split["domain"].get("region") is not None and stored is None):
-        raise RealizeError("the shallow-water realizer builds a 2-D box (RectangularDomain) or reads a stored mesh")
+    if dim != 2:
+        raise RealizeError("the shallow-water realizer builds a 2-D box (RectangularDomain), a 2-D hand-built "
+                           "domain (kind: piecewise_linear) or reads a stored mesh")
     comm = Comm.get()
     final_time, outputs = _time(split, entry)
     solves, how = _shallow_water_linear_solver(entry, ranks)
@@ -1425,10 +1444,14 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_f
     # the domain: SWFlow's unstructured path, a RectangularDomain's PSLG meshed by triangle at h
     lower, upper = [float(v) for v in split["domain"]["lower"]], [float(v) for v in split["domain"]["upper"]]
     rectangle = Domain.RectangularDomain(L=[u - l for u, l in zip(upper, lower)], x=lower)
-    if stored is not None:
-        for suffix in (".node", ".ele"):
-            if not os.path.exists(stored + suffix):
-                raise RealizeError("the stored mesh %s%s does not exist" % (stored, suffix))
+    if polygon:
+        # a PSLG with its holes and flags, meshed by triangle at h from the PSLG written beside the run
+        he = float(realization["h"])
+        nnx = nny = None
+        domain = geometry.polygon_domain(split["domain"]["region"], he, name, outdir, comm)
+    elif stored is not None:
+        for missing in geometry.stored_files(stored, dim):
+            raise RealizeError("the stored mesh %s does not exist" % (missing,))
         he = stored_element_size(stored)
         nnx = nny = None
         domain = Domain.PlanarStraightLineGraphDomain(fileprefix=os.path.abspath(stored))
