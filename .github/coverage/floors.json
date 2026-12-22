@@ -62,7 +62,6 @@
   "proteus/TransportCoefficients.py": 28.9,
   "proteus/TwoPhaseFlow/TwoPhaseFlowProblem.py": 94.6,
   "proteus/TwoPhaseFlow/utils/Parameters.py": 88.7,
-  "proteus/TwophaseDarcyCoefficients.py": 9.2,
   "proteus/Viewers.py": "excluded until C46 (runtime visualization) decides its fate",
   "proteus/WallLimit.py": 96.3,
   "proteus/WaveTools.py": 91.2,

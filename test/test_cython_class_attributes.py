@@ -26,7 +26,6 @@ MODULES = [
     "proteus.SubsurfaceTransportCoefficients",
     "proteus.TimeIntegration",
     "proteus.TransportCoefficients",
-    "proteus.TwophaseDarcyCoefficients",
     "proteus.kernels.m_comp_co2",
     "proteus.kernels.Richards",
     "proteus.kernels.Dissipation",

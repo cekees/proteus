@@ -99,11 +99,12 @@ from Cython.Distutils import build_ext
 
 class custom_build_ext(build_ext):
     def build_extension(self, ext):
-        # Four sources are listed by two extensions each: mesh.cpp and
-        # meshio.cpp (cmeshTools, cpartitioning), postprocessing.c
-        # (cfemIntegrals, cpostprocessing) and
-        # SubsurfaceTransportCoefficients.cpp (cSubsurfaceTransportCoefficients,
-        # cTwophaseDarcyCoefficients). setuptools derives each object path from
+        # Three sources are listed by two extensions each: mesh.cpp and
+        # meshio.cpp (cmeshTools, cpartitioning) and postprocessing.c
+        # (cfemIntegrals, cpostprocessing); SubsurfaceTransportCoefficients.cpp
+        # was a fourth until C50 round 2 deleted its two extensions
+        # (cSubsurfaceTransportCoefficients, cTwophaseDarcyCoefficients), and
+        # no extension compiles it now. setuptools derives each object path from
         # the source path under a single self.build_temp, so both members of a
         # pair compile to the *same* .o -- and since build_extensions sets
         # self.parallel, setuptools builds extensions concurrently in a
@@ -827,77 +828,6 @@ EXTENSIONS_TO_BUILD = [
               depends=["proteus/timeIntegration.h"],
               extra_compile_args=PROTEUS_OPT,
               language="c", include_dirs=[numpy.get_include(), 'proteus']),
-    Extension("cTwophaseDarcyCoefficients",
-              sources=["proteus/cTwophaseDarcyCoefficients.pyx",
-               "proteus/SubsurfaceTransportCoefficients.cpp"],
-              depends=["proteus/SubsurfaceTransportCoefficients.h",
-                       "proteus/pskRelations.h",
-                       "proteus/pskRelations.pxd",
-                       "proteus/densityRelations.h",
-                       "proteus/twophaseDarcyCoefficients.pxd",
-                       "proteus/twophaseDarcyCoefficients.h"],
-              define_macros=[('PROTEUS_SUPERLU_H',PROTEUS_SUPERLU_H),
-                             ('CMRVEC_BOUNDS_CHECK',1),
-                             ('MV_VECTOR_BOUNDS_CHECK',1),
-                             ('PETSCVEC_BOUNDS_CHECK',1),
-                             ('F77_POST_UNDERSCORE',1),
-                             ('USE_BLAS',1)],
-              include_dirs=['proteus',
-                            numpy.get_include(),
-                            PROTEUS_SUPERLU_INCLUDE_DIR,
-                            PROTEUS_HDF5_INCLUDE_DIR] + \
-              PROTEUS_PETSC_INCLUDE_DIRS + \
-              PROTEUS_MPI_INCLUDE_DIRS,
-              language="c++",
-              library_dirs=PROTEUS_PETSC_LIB_DIRS+PROTEUS_MPI_LIB_DIRS+PROTEUS_HDF5_LIB_DIRS,
-              libraries=['hdf5','stdc++','m']+PROTEUS_PETSC_LIBS+PROTEUS_MPI_LIBS+PROTEUS_HDF5_LIBS,
-              extra_compile_args=PROTEUS_EXTRA_COMPILE_ARGS + PROTEUS_PETSC_EXTRA_COMPILE_ARGS+PROTEUS_OPT,
-              extra_link_args=PROTEUS_EXTRA_LINK_ARGS + PROTEUS_PETSC_EXTRA_LINK_ARGS,
-    ),
-    Extension("cSubsurfaceTransportCoefficients",
-              sources=["proteus/cSubsurfaceTransportCoefficients.pyx","proteus/SubsurfaceTransportCoefficients.cpp"],
-              depends=["proteus/SubsurfaceTransportCoefficients.pxd",
-                       "proteus/SubsurfaceTransportCoefficients.h"],
-              define_macros=[('PROTEUS_SUPERLU_H',PROTEUS_SUPERLU_H),
-                             ('CMRVEC_BOUNDS_CHECK',1),
-                             ('MV_VECTOR_BOUNDS_CHECK',1),
-                             ('PETSCVEC_BOUNDS_CHECK',1),
-                             ('F77_POST_UNDERSCORE',1),
-                             ('USE_BLAS',1)],
-              include_dirs=['proteus',
-                            numpy.get_include(),
-                            PROTEUS_SUPERLU_INCLUDE_DIR,
-                            PROTEUS_HDF5_INCLUDE_DIR] + \
-              PROTEUS_PETSC_INCLUDE_DIRS + \
-              PROTEUS_MPI_INCLUDE_DIRS,
-              language="c++",
-              library_dirs=PROTEUS_PETSC_LIB_DIRS+PROTEUS_MPI_LIB_DIRS+PROTEUS_HDF5_LIB_DIRS,
-              libraries=['hdf5','stdc++','m']+PROTEUS_PETSC_LIBS+PROTEUS_MPI_LIBS+PROTEUS_HDF5_LIBS,
-              extra_compile_args=PROTEUS_EXTRA_COMPILE_ARGS + PROTEUS_PETSC_EXTRA_COMPILE_ARGS+PROTEUS_OPT,
-              extra_link_args=PROTEUS_EXTRA_LINK_ARGS + PROTEUS_PETSC_EXTRA_LINK_ARGS,
-    ),
-    Extension("cpskRelations",
-              sources=["proteus/cpskRelations.pyx"],
-              depends=["proteus/pskRelations.pxd",
-                       "proteus/pskRelations.h"],
-              define_macros=[('PROTEUS_SUPERLU_H',PROTEUS_SUPERLU_H),
-                             ('CMRVEC_BOUNDS_CHECK',1),
-                             ('MV_VECTOR_BOUNDS_CHECK',1),
-                             ('PETSCVEC_BOUNDS_CHECK',1),
-                             ('F77_POST_UNDERSCORE',1),
-                             ('USE_BLAS',1)],
-              include_dirs=['proteus',
-                            numpy.get_include(),
-                            PROTEUS_SUPERLU_INCLUDE_DIR,
-                            PROTEUS_HDF5_INCLUDE_DIR] + \
-              PROTEUS_PETSC_INCLUDE_DIRS + \
-              PROTEUS_MPI_INCLUDE_DIRS,
-              language="c++",
-              library_dirs=PROTEUS_PETSC_LIB_DIRS+PROTEUS_MPI_LIB_DIRS+PROTEUS_HDF5_LIB_DIRS,
-              libraries=['hdf5','stdc++','m']+PROTEUS_PETSC_LIBS+PROTEUS_MPI_LIBS+PROTEUS_HDF5_LIBS,
-              extra_compile_args=PROTEUS_EXTRA_COMPILE_ARGS + PROTEUS_PETSC_EXTRA_COMPILE_ARGS+PROTEUS_OPT,
-              extra_link_args=PROTEUS_EXTRA_LINK_ARGS + PROTEUS_PETSC_EXTRA_LINK_ARGS,
-    ),
     Extension("cpartitioning",
               sources=["proteus/cpartitioning.pyx",
                        "proteus/partitioning.cpp",
