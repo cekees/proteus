@@ -54,6 +54,11 @@ opts_db = PETSc.Options()
 opts_db.setValue("ksp_type", "cg")
 opts_db.setValue("pc_type", "lu" if comm.size() == 1 else "asm")
 opts_db.setValue("sub_pc_type", "lu")
+# CG needs a symmetric preconditioner: PETSc's default restricted additive Schwarz is not, and with it CG on the P2
+# (BDM2) system stopped at ksp_max_it on 4 ranks (it converged on 2 and 3 by luck, in 121 and 54 iterations), so every
+# step failed, the run ended at t = 0.00195 with no solver state and the hot start read that frame: the "4-rank hot
+# start does not restore the field" of engine-1 A4. The basic (symmetric) Schwarz takes 14, 18 and 31 iterations.
+opts_db.setValue("pc_asm_type", "basic")
 opts_db.setValue("ksp_rtol", 1e-14)
 opts_db.setValue("ksp_atol", 1e-40)
 opts_db.setValue("ksp_max_it", 5000)
@@ -74,7 +79,7 @@ if os.environ.get("NORESTORE"):
     # the control: a hot start that leaves the velocity to the post-processor
     NumericalSolution.NS_base._restoreHdivVelocity = lambda self, model, index, tCount: None
 ns = NumericalSolution.NS_base(so, [p], [n], so.sList, opts)
-ns.calculateSolution("hdiv")
+failed = ns.calculateSolution("hdiv")
 
 lm = ns.modelList[0].levelModelList[-1]
 vpp = lm.velocityPostProcessor.vpp_algorithms[0]
@@ -95,6 +100,9 @@ else:
                all_bits_equal=bool(np.array_equal(f.dof, want)),
                nOwnedDOF=nOwnedDOF, family=type(vpp).__name__,
                restored=bool(getattr(f, "normalDefect", None) == 0.0 and bool(np.all(f.known))))
+# the run (or the hot start) is at the final time with every step taken: a run that failed and stopped early leaves an
+# archive whose last frame is not the field the test compares
+row.update(t=float(ns.systemStepController.t_system_last), failed=bool(failed))
 rows = mpi.gather(row, root=0)
 if rank == 0:
     print("RESULT " + json.dumps(rows), flush=True)
