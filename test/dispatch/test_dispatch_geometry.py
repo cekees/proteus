@@ -93,15 +93,15 @@ def _write(tmp, name, text):
     return str(path)
 
 
-def _spec(tmp, name, base, domain, mesh, entry="level_set_five", time="[0, 0.03]", strong_form=None):
+def _spec(tmp, name, base, domain, mesh, entry="level_set_five", time="[0, 0.03]", strong_form=None, remove=()):
     """``<name>.ymf``: ``base`` (one of this directory's specs) with its domain replaced by ``domain`` (a ymf domain
     block) and its mesh by ``mesh`` (flow YAML). The base's own mesh is removed first: a file can remove only what it
     composes, so the removal is a file of its own."""
     for f in os.listdir(HERE):
         if f.endswith(".ymf"):
             shutil.copy(os.path.join(HERE, f), str(tmp / f))
-    _write(tmp, name + "_nomesh.ymf", 'extends: %s\nremove:\n  - "solution_paths.discretizations[%s].mesh"\n'
-           % (base, entry))
+    _write(tmp, name + "_nomesh.ymf", 'extends: %s\nremove:\n  - "solution_paths.discretizations[%s].mesh"\n%s'
+           % (base, entry, "".join('  - "%s"\n' % r for r in remove)))
     block = dict(domain, time=[float(v) for v in time.strip("[]").split(",")])
     more = textwrap.indent(yaml.safe_dump(strong_form, sort_keys=False), " " * 4) if strong_form else ""
     text = ("extends: %s_nomesh.ymf\n\nmodel:\n  strong_form:\n%s    domain:\n%s\nsolution_paths:\n  discretizations:\n"
@@ -244,14 +244,15 @@ def test_a_hand_built_pslg_with_flags_and_regions_is_the_decks(tmp_path, ranks, 
 
 
 @RANKS
-def test_a_hand_built_plc_with_holes_is_the_decks(tmp_path, ranks):
-    """marin.py's PLC (the tank's facets, the box-shaped hole, a region), meshed by TetGen at Proteus's options for he
-    (``--constraint``: the dispatch's, not the deck's q1.25)."""
+@pytest.mark.parametrize("deck", ["marin.py", "moses.py"])
+def test_a_hand_built_plc_with_holes_is_the_decks(tmp_path, ranks, deck):
+    """marin.py's and moses.py's PLC (the tank's facets, the box-shaped holes, a region), meshed by TetGen at Proteus's
+    options for he (``--constraint``: the dispatch's, not the deck's q1.25)."""
     _skip_without_mpi(ranks)
     work, spec = tmp_path / "deck", tmp_path / "spec"
     work.mkdir()
     spec.mkdir()
-    deck = os.path.join(TWO_PHASE, "marin.py")
+    deck = os.path.join(TWO_PHASE, deck)
     block, he = _deck_block(deck, work, "he=0.4")
     assert block["kind"] == "piecewise_linear" and block["holes"] and block["facets"]
     _probe(["tp-deck", deck, "out", "--constraint", "-C", "he=0.4"], work, ranks)
