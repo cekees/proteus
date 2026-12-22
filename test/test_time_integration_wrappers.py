@@ -5,6 +5,10 @@ the limiter flag first, psiTCtteDT writing dt into an argument instead of return
 calling them the old way, so every 1D DG limiter (DGlimiterP1Lagrange1d, its _Sw and P2/P3 variants, the vacuum
 tolerance ones), the Durlofsky limiters and pseudo-transient continuation (PsiTCtte) raised TypeError on their first
 call. test/shallow_water/dambreak_1d stopped there.
+
+C50 round 2 deleted the classes nothing used (the 1D and 2D DG limiters, PsiTCtte, ForwardEuler and the other unreached
+integrators), which made 11 of the 16 calls below; the wrappers they called stay in ctimeIntegration.pyx, with the direct
+tests of this file, until C50 decides them.
 """
 import ast
 import os
@@ -39,7 +43,7 @@ def test_every_call_from_time_integration_binds():
             if not nparams - ndefaults <= len(call.args) <= nparams or call.keywords:
                 wrong.append("TimeIntegration.py:%d %s: %d arguments, the wrapper takes %d to %d"
                              % (call.lineno, call.func.attr, len(call.args), nparams - ndefaults, nparams))
-    assert calls >= 15
+    assert calls >= 5  # 16 before C50 round 2 deleted the unreached integrators
     assert wrong == [], "\n".join(wrong)
 
 
