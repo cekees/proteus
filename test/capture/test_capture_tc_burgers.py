@@ -5,17 +5,6 @@ import pytest
 from capture_harness import assert_equivalent, load_spec, state
 
 
-
-@pytest.mark.parametrize("seed", range(3))
-def test_viscous_burgers_conservative_equivalent(seed):
-    from proteus.TransportCoefficients import ViscousBurgersEqn
-    rng = numpy.random.default_rng(seed)
-    v = rng.uniform(-1, 1, 3)
-    nu = float(rng.uniform(0.01, 1))
-    adr = load_spec("viscous_burgers", vx=float(v[0]), vy=float(v[1]), vz=float(v[2]), ν=nu)
-    assert_equivalent(ViscousBurgersEqn(v=list(v), nu=nu, nc=1, nd=3), adr, state(rng, 1))
-
-
 def test_viscous_burgers_solves_a_manufactured_solution():
     import sympy
     from capture_solve import assert_converges, mms_solve

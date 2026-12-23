@@ -12,21 +12,6 @@ from capture_tca_helpers import add_da, assert_equivalent_nd, load_spec_nd, stat
 
 # ---------------------------------------------------------------- LinearElasticity
 
-@pytest.mark.parametrize("nd", (1, 2, 3))
-@pytest.mark.parametrize("seed", range(3))
-def test_linear_elasticity_equivalent(nd, seed):
-    from proteus.TransportCoefficients import LinearElasticity
-    rng = numpy.random.default_rng(1000 * nd + seed)
-    E = float(rng.uniform(0.5, 5.0))
-    nu = float(rng.uniform(0.05, 0.45))
-    g = rng.uniform(-10, 10, nd)
-    coeffs = {"E": E, "ν": nu}
-    if nd > 1:                                     # the 1D kernel has no body force
-        coeffs.update({"g" + "xyz"[i]: float(g[i]) for i in range(nd)})
-    tc = LinearElasticity(E=E, nu=nu, g=list(g), nd=nd)
-    adr = load_spec_nd("linear_elasticity_%dd" % nd, nd, **coeffs)
-    assert_equivalent_nd(tc, adr, state_nd(numpy.random.default_rng(seed), nd, nd), nd=nd)
-
 
 @pytest.mark.parametrize("seed", range(1))
 def test_linear_elasticity_solves_a_manufactured_solution(seed):

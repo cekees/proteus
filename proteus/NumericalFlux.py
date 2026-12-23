@@ -17,19 +17,34 @@ from .EGeometry import enorm
 #
 #: Flux classes that are not known to work on a partitioned mesh: ones that no
 #: model, test or document in this repository uses (checked 2026-10-25,
-#: boundary-condition pathways sweep; 18 of the 23 then listed were deleted by C50 round 2),
-#: and HamiltonJacobi_DiagonalLesaintRaviart,
+#: boundary-condition pathways sweep; 3 of the 23 then listed were deleted by C50 round 2, the rest are kept
+#: until they are captured as ymf specs: CAPTURE_TABLE_C50), and HamiltonJacobi_DiagonalLesaintRaviart,
 #: which only DG models use and which the repository's own parallel runs replace
 #: with DoNothing. The exterior flux several of them apply to the faces between
 #: ranks is not known to be right there, so they refuse to be built on more than
 #: one rank. Matched by exact class name, so subclasses (mprans NCLS's
 #: NumericalFlux) are unaffected. The unused ones are to be deleted in 2.0.
 UNUSED_FLUX_CLASSES_REFUSED_IN_PARALLEL = frozenset([
+    "Advection_DiagonalUpwind_Diffusion_LDG",
     "ConstantAdvection_Diffusion_IIPG_exterior",
+    "ConvexOneSonicPointNumericalFlux",
     "Curvature_exterior",
+    "DarcyFCFF_IIPG_exterior",
+    "DarcyFCPP_IIPG_exterior",
+    "DarcyFC_IIPG_exterior",
+    "DarcySplitPressure_IIPG_exterior",
+    "HamiltonJacobi_DiagonalChengShu",
     "HamiltonJacobi_DiagonalLesaintRaviart",
+    "HamiltonJacobi_DiagonalLesaintRaviart_Diffusion_IIPG",
+    "HamiltonJacobi_DiagonalLesaintRaviart_Diffusion_SIPG_exterior",
+    "HamiltonJacobi_Pressure_DiagonalLesaintRaviart_Diffusion_SIPG_exterior",
+    "MixedDarcy_exterior",
+    "RusanovLDG",
     "RusanovNumericalFlux_Diagonal",
+    "RusanovNumericalFlux_Diagonal_Diffusion_IIPG",
+    "StokesP_Advection_DiagonalUpwind_Diffusion_IIPG_exterior",
     "Stokes_Advection_DiagonalUpwind_Diffusion_IIPG_exterior",
+    "Stress_SIPG_exterior",
 ])
 
 #: Boundary-only (``hasInterior=False``) diffusion fluxes that refuse periodic conditions. NF_base marks the face
@@ -1530,6 +1545,136 @@ class ConstantAdvection_exterior(NF_base):
     def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
         pass
 
+class MixedDarcy_exterior(NF_base):
+    hasInterior=False
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions)
+        self.hasInterior=False
+    def setDirichletValues(self,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        pass
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        self.setDirichletValues(ebqe)
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        cnumericalFlux.calculateExteriorNumericalAdvectiveFlux_NoBC(self.mesh.exteriorElementBoundariesArray,
+                                                                    self.mesh.elementBoundaryElementsArray,
+                                                                    self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                    inflowFlag[1],
+                                                                    ebqe['n'],
+                                                                    ebqe[('f',1)],
+                                                                    ebqe[('df',1,1)],
+                                                                    ebqe[('advectiveFlux',1)],
+                                                                    ebqe[('dadvectiveFlux_left',1,1)])
+        for ci in range(self.nc):
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebqe:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                  self.mesh.exteriorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  self.isDOFBoundary[ci],
+                                                                                  ebqe['n'],
+                                                                                  self.ebqe[('a',ci,ck)],
+                                                                                  self.ebqe[('grad(phi)',ck)],
+                                                                                  self.ebqe[('u',ck)],
+                                                                                  ebqe[('a',ci,ck)],
+                                                                                  ebqe[('grad(phi)',ck)],
+                                                                                  ebqe[('u',ck)],
+                                                                                  self.exteriorPenalty(ebqe,ck),
+                                                                                  ebqe[('diffusiveFlux',ck,ci)])
+                    else:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               self.isDOFBoundary[ci],
+                                                                               ebqe['n'],
+                                                                               self.ebqe[('a',ci,ck)],
+                                                                               self.ebqe[('grad(phi)',ck)],
+                                                                               self.ebqe[('u',ck)],
+                                                                               ebqe[('a',ci,ck)],
+                                                                               ebqe[('grad(phi)',ck)],
+                                                                               ebqe[('u',ck)],
+                                                                               self.exteriorPenalty(ebqe,ck),
+                                                                               ebqe[('diffusiveFlux',ck,ci)])
+        #mwf add for inflow flux?
+        #for ci in range(self.nc):
+        #    cnumericalFlux.calculateExteriorInflowNumericalAdvectiveFlux(self.mesh.exteriorElementBoundariesArray,
+        #                                                                 self.mesh.elementBoundaryElementsArray,
+        #                                                                 self.mesh.elementBoundaryLocalElementBoundariesArray,
+        #                                                                 inflowFlag[ci],
+        #                                                                 ebqe[('inflowFlux',ci)],
+        #                                                                 ebqe['n'],
+        #                                                                 ebqe[('f',ci)],
+        #                                                                 ebqe[('df',ci,ci)],
+        #                                                                 ebqe[('advectiveFlux',ci)],
+        #                                                                 ebqe[('dadvectiveFlux_left',ci,ci)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        if self.vt.timeIntegration.advectionIsImplicit[ci]:
+            cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            inflowFlag[1],
+                                                                            ebqe[('dadvectiveFlux_left',1,1)],
+                                                                            ebqe[('v',1)],
+                                                                            fluxJacobian_exterior[1][1])
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.diffusionIsImplicit[ci]:
+                for ck in range(self.nc):
+                    if ('a',ci,ck) in ebqe:
+                        for cj in range(self.nc):
+                            if (ck,cj) in dphi:
+                                if self.vt.sd:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                                   dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                   self.mesh.exteriorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   self.isDOFBoundary[ck],
+                                                                                                   ebqe['n'],
+                                                                                                   ebqe[('a',ci,ck)],
+                                                                                                   ebqe[('da',ci,ck,cj)],
+                                                                                                   ebqe[('grad(phi)',ck)],
+                                                                                                   dphi[(ck,cj)].dof,
+                                                                                                   ebqe[('v',cj)],
+                                                                                                   ebqe[('grad(v)',cj)],
+                                                                                                   self.exteriorPenalty(ebqe,ck),
+                                                                                                   fluxJacobian_exterior[ci][cj])
+                                else:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian(dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                self.mesh.exteriorElementBoundariesArray,
+                                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                self.isDOFBoundary[ck],
+                                                                                                ebqe['n'],
+                                                                                                ebqe[('a',ci,ck)],
+                                                                                                ebqe[('da',ci,ck,cj)],
+                                                                                                ebqe[('grad(phi)',ck)],
+                                                                                                dphi[(ck,cj)].dof,
+                                                                                                ebqe[('v',cj)],
+                                                                                                ebqe[('grad(v)',cj)],
+                                                                                                self.exteriorPenalty(ebqe,ck),
+                                                                                                fluxJacobian_exterior[ci][cj])
+
 class Advection_DiagonalUpwind_Diffusion_NIPG_exterior(Advection_DiagonalUpwind_Diffusion_IIPG_exterior):
     def __init__(self,
                  vt,
@@ -1979,6 +2124,172 @@ class Stokes_Advection_DiagonalUpwind_Diffusion_SIPG_exterior(Stokes_Advection_D
         self.includeBoundaryAdjoint=True
         self.boundaryAdjoint_sigma=1.0
 
+class StokesP_Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
+    hasInterior=False
+    """
+    Weak boundary fluxes for StokesP
+    """
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions)
+        self.hasInterior=False
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        pass
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                #mwf debug
+                #print "Advection_DiagonalUpwind computing bcs eN=%d ebN=%d k=%d g=%s" % (eN,ebN,k,g(x,self.vt.timeIntegration.t))
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.nSpace_global == 2:
+            cnumericalFlux.calculateExteriorNumericalAdvectiveFluxStokesP2D(self.mesh.exteriorElementBoundariesArray,
+                                                                           self.mesh.elementBoundaryElementsArray,
+                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                           self.isDOFBoundary[0],
+                                                                           self.isDOFBoundary[1],
+                                                                           self.isDOFBoundary[2],
+                                                                           ebqe['n'],
+                                                                           self.ebqe[('f',0)],
+                                                                           self.ebqe[('f',1)],
+                                                                           self.ebqe[('f',2)],
+                                                                           ebqe[('f',0)],
+                                                                           ebqe[('f',1)],
+                                                                           ebqe[('f',2)],
+                                                                           ebqe[('df',0,1)],
+                                                                           ebqe[('df',0,2)],
+                                                                           ebqe[('df',1,0)],
+                                                                           ebqe[('df',2,0)],
+                                                                           ebqe[('advectiveFlux',0)],
+                                                                           ebqe[('advectiveFlux',1)],
+                                                                           ebqe[('advectiveFlux',2)],
+                                                                           ebqe[('dadvectiveFlux_left',0,1)],
+                                                                           ebqe[('dadvectiveFlux_left',0,2)],
+                                                                           ebqe[('dadvectiveFlux_left',1,0)],
+                                                                           ebqe[('dadvectiveFlux_left',2,0)])
+        elif self.vt.nSpace_global == 3:
+            cnumericalFlux.calculateExteriorNumericalAdvectiveFluxStokesP3D(self.mesh.exteriorElementBoundariesArray,
+                                                                           self.mesh.elementBoundaryElementsArray,
+                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                           self.isDOFBoundary[0],
+                                                                           self.isDOFBoundary[1],
+                                                                           self.isDOFBoundary[2],
+                                                                           self.isDOFBoundary[3],
+                                                                           ebqe['n'],
+                                                                           self.ebqe[('f',0)],
+                                                                           self.ebqe[('f',1)],
+                                                                           self.ebqe[('f',2)],
+                                                                           self.ebqe[('f',3)],
+                                                                           ebqe[('f',0)],
+                                                                           ebqe[('f',1)],
+                                                                           ebqe[('f',2)],
+                                                                           ebqe[('f',3)],
+                                                                           ebqe[('df',0,1)],
+                                                                           ebqe[('df',0,2)],
+                                                                           ebqe[('df',0,3)],
+                                                                           ebqe[('df',1,0)],
+                                                                           ebqe[('df',2,0)],
+                                                                           ebqe[('df',3,0)],
+                                                                           ebqe[('advectiveFlux',0)],
+                                                                           ebqe[('advectiveFlux',1)],
+                                                                           ebqe[('advectiveFlux',2)],
+                                                                           ebqe[('advectiveFlux',3)],
+                                                                           ebqe[('dadvectiveFlux_left',0,1)],
+                                                                           ebqe[('dadvectiveFlux_left',0,2)],
+                                                                           ebqe[('dadvectiveFlux_left',0,3)],
+                                                                           ebqe[('dadvectiveFlux_left',1,0)],
+                                                                           ebqe[('dadvectiveFlux_left',2,0)],
+                                                                           ebqe[('dadvectiveFlux_left',3,0)])
+
+        for ci in range(1,self.nc):
+            if ('a',ci,ci) in ebqe:
+                if self.vt.sd:
+                    cnumericalFlux.calculateExteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ci)][0],self.vt.coefficients.sdInfo[(ci,ci)][1],
+                                                                              self.mesh.exteriorElementBoundariesArray,
+                                                                              self.mesh.elementBoundaryElementsArray,
+                                                                              self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                              self.isDOFBoundary[ci],
+                                                                              ebqe['n'],
+                                                                              self.ebqe[('a',ci,ci)],
+                                                                              self.ebqe[('grad(phi)',ci)],
+                                                                              self.ebqe[('u',ci)],
+                                                                              ebqe[('a',ci,ci)],
+                                                                              ebqe[('grad(phi)',ci)],
+                                                                              ebqe[('u',ci)],
+                                                                              ebqe[('penalty')],
+                                                                              ebqe[('diffusiveFlux',ci,ci)])
+                else:
+                    cnumericalFlux.calculateExteriorNumericalDiffusiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                           self.mesh.elementBoundaryElementsArray,
+                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                           self.isDOFBoundary[ci],
+                                                                           ebqe['n'],
+                                                                           self.ebqe[('a',ci,ci)],
+                                                                           self.ebqe[('grad(phi)',ci)],
+                                                                           self.ebqe[('u',ci)],
+                                                                           ebqe[('a',ci,ci)],
+                                                                           ebqe[('grad(phi)',ci)],
+                                                                           ebqe[('u',ci)],
+                                                                           ebqe[('penalty')],
+                                                                           ebqe[('diffusiveFlux',ci,ci)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        for cj in range(1,self.nc):
+            cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        inflowFlag[0],#mwf should this be [cj]
+                                                                        ebqe[('dadvectiveFlux_left',0,cj)],
+                                                                        ebqe[('v',cj)],
+                                                                        fluxJacobian_exterior[0][cj])
+            cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        inflowFlag[0],
+                                                                        ebqe[('dadvectiveFlux_left',cj,0)],
+                                                                        ebqe[('v',0)],
+                                                                        fluxJacobian_exterior[cj][0])
+        for ci in range(1,self.nc):
+            if self.vt.sd:
+                cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(ci,ci)][0],self.vt.coefficients.sdInfo[(ci,ci)][0],
+                                                                               dphi[(ci,ci)].femSpace.dofMap.l2g,
+                                                                               self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               self.isDOFBoundary[ci],
+                                                                               ebqe['n'],
+                                                                               ebqe[('a',ci,ci)],
+                                                                               ebqe[('da',ci,ci,ci)],
+                                                                               ebqe[('grad(phi)',ci)],
+                                                                               dphi[(ci,ci)].dof,
+                                                                               ebqe[('v',ci)],
+                                                                               ebqe[('grad(v)',ci)],
+                                                                               ebqe['penalty'],
+                                                                               fluxJacobian_exterior[ci][ci])
+            else:
+                cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian(dphi[(ci,ci)].femSpace.dofMap.l2g,
+                                                                            self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            self.isDOFBoundary[ci],
+                                                                            ebqe['n'],
+                                                                            ebqe[('a',ci,ci)],
+                                                                            ebqe[('da',ci,ci,ci)],
+                                                                            ebqe[('grad(phi)',ci)],
+                                                                            dphi[(ci,ci)].dof,
+                                                                            ebqe[('v',ci)],
+                                                                            ebqe[('grad(v)',ci)],
+                                                                            ebqe['penalty'],
+                                                                            fluxJacobian_exterior[ci][ci])
 class NavierStokes_Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
     hasInterior=False
     def __init__(self,vt,getPointwiseBoundaryConditions,
@@ -2340,6 +2651,129 @@ class Diffusion_NIPG_exterior(Diffusion_IIPG_exterior):
                                          getPeriodicBoundaryConditions)
         self.includeBoundaryAdjoint=True
         self.boundaryAdjoint_sigma=-1.0
+
+class DarcySplitPressure_IIPG_exterior(NF_base):
+    """
+    weak dirichlet boundary conditions for Twophase_split_pressure class
+
+    Diffusion_IIPG_exterior is ok except for need to switch between psi_w and
+    psi_n bc types
+
+    .. todo::
+
+       put in bc that switches flux and dirichlet types
+    """
+    hasInterior=False
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions)
+        #hold Dirichlet values for \psi_n (non-wetting phase head)
+        #also need extra psi_n entries that aren't part of default quadrature
+        for term in ['psi_n_bc','psi_n',('dpsi_n',0)]:
+            self.ebqe[term] = numpy.zeros(self.ebqe[('u',0)].shape,'d')
+        self.hasInterior=False
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        pass
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                if self.isDOFBoundary[ci][ebNE,k] == 2:
+                    self.ebqe['psi_n_bc'][ebNE,k] = g(x,self.vt.timeIntegration.t)
+                else:
+                    self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        ebqe[('diffusiveFlux',0,0)].fill(0.0)
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        if self.vt.sd:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcySplitPressure_sd(self.vt.coefficients.sdInfo[(0,0)][0],
+                                                                                     self.vt.coefficients.sdInfo[(0,0)][1],
+                                                                                     self.mesh.exteriorElementBoundariesArray,
+                                                                                     self.mesh.elementBoundaryElementsArray,
+                                                                                     self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                     self.isDOFBoundary[0],
+                                                                                     ebqe['n'],
+                                                                                     self.ebqe[('a',0,0)],
+                                                                                     self.ebqe[('grad(phi)',0)],
+                                                                                     self.ebqe[('u',0)],
+                                                                                     self.ebqe['psi_n_bc'],
+                                                                                     ebqe[('a',0,0)],
+                                                                                     ebqe[('grad(phi)',0)],
+                                                                                     ebqe[('u',0)],
+                                                                                     ebqe['psi_n'],
+                                                                                     ebqe[('penalty')],
+                                                                                     ebqe[('diffusiveFlux',0,0)])
+
+        else:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcySplitPressure(self.mesh.exteriorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  self.isDOFBoundary[0],
+                                                                                  ebqe['n'],
+                                                                                  self.ebqe[('a',0,0)],
+                                                                                  self.ebqe[('grad(phi)',0)],
+                                                                                  self.ebqe[('u',0)],
+                                                                                  self.ebqe['psi_n_bc'],
+                                                                                  ebqe[('a',0,0)],
+                                                                                  ebqe[('grad(phi)',0)],
+                                                                                  ebqe[('u',0)],
+                                                                                  ebqe['psi_n'],
+                                                                                  ebqe[('penalty')],
+                                                                                  ebqe[('diffusiveFlux',0,0)])
+
+
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        #dependence of psi_n and psi_w same so don't need special evaluation routine
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.diffusionIsImplicit[ci]:
+                for ck in range(self.nc):
+                    if ('a',ci,ck) in ebqe:
+                        for cj in range(self.nc):
+                            if (ck,cj) in dphi:
+                                if self.vt.sd:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                                   dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                   self.mesh.exteriorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   self.isDOFBoundary[ck],
+                                                                                                   ebqe['n'],
+                                                                                                   ebqe[('a',ci,ck)],
+                                                                                                   ebqe[('da',ci,ck,cj)],
+                                                                                                   ebqe[('grad(phi)',ck)],
+                                                                                                   dphi[(ck,cj)].dof,
+                                                                                                   ebqe[('v',cj)],
+                                                                                                   ebqe[('grad(v)',cj)],
+                                                                                                   ebqe['penalty'],
+                                                                                                   fluxJacobian_exterior[ci][cj])
+                                else:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian(dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                self.mesh.exteriorElementBoundariesArray,
+                                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+
+                                                                                                self.isDOFBoundary[ck],
+                                                                                                ebqe['n'],
+                                                                                                ebqe[('a',ci,ck)],
+                                                                                                ebqe[('da',ci,ck,cj)],
+                                                                                                ebqe[('grad(phi)',ck)],
+                                                                                                dphi[(ck,cj)].dof,
+                                                                                                ebqe[('v',cj)],
+                                                                                                ebqe[('grad(v)',cj)],
+                                                                                                ebqe['penalty'],
+                                                                                                fluxJacobian_exterior[ci][cj])
+
 
 from math import *
 class Diffusion_LDG(NF_base):
@@ -2825,6 +3259,82 @@ class Diffusion_LDG(NF_base):
 
 
 
+class Advection_DiagonalUpwind_Diffusion_LDG(Diffusion_LDG):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        Diffusion_LDG.__init__(self,vt,getPointwiseBoundaryConditions,
+                               getAdvectiveFluxBoundaryConditions,
+                               getDiffusiveFluxBoundaryConditions)
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        Diffusion_LDG.calculateInteriorNumericalFlux(self,q,ebq,ebq_global)
+        for ci in range(self.nc):
+            if ('f',ci) in ebq:
+                cnumericalFlux.calculateInteriorNumericalAdvectiveFlux(self.mesh.interiorElementBoundariesArray,
+                                                                      self.mesh.elementBoundaryElementsArray,
+                                                                      self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                      ebq['n'],
+                                                                      ebq[('u',ci)],
+                                                                      ebq[('f',ci)],
+                                                                      ebq[('df',ci,ci)],
+                                                                      ebq_global[('advectiveFlux',ci)],
+                                                                      ebq_global[('dadvectiveFlux_left',ci,ci)],
+                                                                      ebq_global[('dadvectiveFlux_right',ci,ci)])
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        Diffusion_LDG.calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe)
+        for ci in range(self.nc):
+            if ('f',ci) in ebqe:
+                cnumericalFlux.calculateExteriorNumericalAdvectiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                       self.mesh.elementBoundaryElementsArray,
+                                                                       self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                       self.isDOFBoundary[ci],
+                                                                       inflowFlag[ci],
+                                                                       ebqe['n'],
+                                                                       self.ebqe[('u',ci)],
+                                                                       self.ebqe[('f',ci)],
+                                                                       self.ebqe[('df',ci,ci)],
+                                                                       ebqe[('u',ci)],
+                                                                       ebqe[('f',ci)],
+                                                                       ebqe[('df',ci,ci)],
+                                                                       ebqe[('advectiveFlux',ci)],
+                                                                       ebqe[('dadvectiveFlux_left',ci,ci)])
+        for ci in range(self.nc):
+            if ('f',ci) in ebqe:
+                cnumericalFlux.calculateGlobalExteriorInflowNumericalAdvectiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                   inflowFlag[ci],
+                                                                                   ebqe[('inflowFlux',ci)],
+                                                                                   ebqe['n'],
+                                                                                   ebqe[('f',ci)],
+                                                                                   ebqe[('df',ci,ci)],
+                                                                                   ebqe[('advectiveFlux',ci)],
+                                                                                   ebqe[('dadvectiveFlux_left',ci,ci)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        import pdb
+        Diffusion_LDG.updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj)
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.advectionIsImplicit[ci]:
+                if ('f',ci) in ebq:
+                    cnumericalFlux.updateInteriorNumericalAdvectiveFluxJacobian(self.mesh.interiorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               ebq_global[('dadvectiveFlux_left',ci,ci)],
+                                                                               ebq_global[('dadvectiveFlux_right',ci,ci)],
+                                                                               ebq[('v',ci)],
+                                                                               fluxJacobian[ci][ci])
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        Diffusion_LDG.updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj)
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.advectionIsImplicit[ci]:
+                if ('f',ci) in ebqe:
+                    cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                inflowFlag[ci],
+                                                                                ebqe[('dadvectiveFlux_left',ci,ci)],
+                                                                                ebqe[('v',ci)],
+                                                                                fluxJacobian_exterior[ci][ci])
 #mwf add some scalar numerical fluxes
 class RusanovNumericalFlux_Diagonal(Advection_DiagonalUpwind):
     r"""
@@ -2925,6 +3435,187 @@ class RusanovNumericalFlux_Diagonal(Advection_DiagonalUpwind):
                                                                                ebqe[('df_advectiveNumericalFlux',ci,ci)],
                                                                                ebqe[('advectiveFlux',ci)],
                                                                                ebqe[('dadvectiveFlux_left',ci,ci)])
+class RusanovNumericalFlux_Diagonal_Diffusion_IIPG(Advection_DiagonalUpwind_Diffusion_IIPG):
+    r"""
+    apply numerical flus :math:`f_{num}(a,b) = 1/2(f(a)+f(b)-\bar{\lambda}(b-a)` where
+    :math:`\lambda >= max |f^{\prime}|` for :math:`a<= u <= b`
+    this one applies flux to each component of flux separately
+    """
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        Advection_DiagonalUpwind_Diffusion_IIPG.__init__(self,vt,getPointwiseBoundaryConditions,
+                                                         getAdvectiveFluxBoundaryConditions,
+                                                         getDiffusiveFluxBoundaryConditions)
+        self.safetyFactor=1.1
+        #add extra terms that can be lagged specifically for advective flux. Time integrator has to do this though
+        for ci in range(self.nc):
+            #ebq
+            vt.ebq[('u_advectiveNumericalFlux',ci)]= vt.ebq[('u',ci)]
+            if ('f',ci) in vt.ebq:
+                vt.ebq[('f_advectiveNumericalFlux',ci)]= vt.ebq[('f',ci)]
+            for cj in range(self.nc):
+                if ('df',ci,cj) in vt.ebq:
+                    vt.ebq[('df_advectiveNumericalFlux',ci,cj)]= vt.ebq[('df',ci,cj)]
+                if ('df',ci,cj) in vt.q:
+                    vt.q[('df_advectiveNumericalFlux',ci,cj)] = vt.q[('df',ci,cj)]
+            #ebqe
+            vt.ebqe[('u_advectiveNumericalFlux',ci)]= vt.ebqe[('u',ci)]
+            if ('f',ci) in vt.ebqe:
+                vt.ebqe[('f_advectiveNumericalFlux',ci)]= vt.ebqe[('f',ci)]
+            for cj in range(self.nc):
+                if ('df',ci,cj) in vt.ebqe:
+                    vt.ebqe[('df_advectiveNumericalFlux',ci,cj)]= vt.ebqe[('df',ci,cj)]
+
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        for ci in range(self.nc):
+            if ('f',ci) in ebq:
+                cnumericalFlux.calculateInteriorNumericalAdvectiveFluxRusanov(self.safetyFactor,
+                                                                              self.mesh.interiorElementBoundariesArray,
+                                                                              self.mesh.elementBoundaryElementsArray,
+                                                                              self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                              ebq['n'],
+                                                                              ebq[('u_advectiveNumericalFlux',ci)],
+                                                                              ebq[('f_advectiveNumericalFlux',ci)],
+                                                                              ebq[('df_advectiveNumericalFlux',ci,ci)],
+                                                                              q[('df_advectiveNumericalFlux',ci,ci)],
+                                                                              ebq_global[('advectiveFlux',ci)],
+                                                                              ebq_global[('dadvectiveFlux_left',ci,ci)],
+                                                                              ebq_global[('dadvectiveFlux_right',ci,ci)])
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebq:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateInteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                  self.mesh.interiorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  ebq['n'],
+                                                                                  ebq[('a',ci,ck)],
+                                                                                  ebq[('grad(phi)',ck)],
+                                                                                  ebq[('u',ck)],
+                                                                                  ebq_global[('penalty')],
+                                                                                  ebq_global[('diffusiveFlux',ck,ci)])
+                    else:
+                        cnumericalFlux.calculateInteriorNumericalDiffusiveFlux(self.mesh.interiorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               ebq['n'],
+                                                                               ebq[('a',ci,ck)],
+                                                                               ebq[('grad(phi)',ck)],
+                                                                               ebq[('u',ck)],
+                                                                               ebq_global[('penalty')],
+                                                                               ebq_global[('diffusiveFlux',ck,ci)])
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                #mwf debug
+                #print "Rusanove_DiagonalUpwind computing bcs ebNE=%d k=%d x=%s g=%s " % (ebNE,k,x,g(x,self.vt.timeIntegration.t))
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        for ci in range(self.nc):
+            if ('f',ci) in ebqe:
+                cnumericalFlux.calculateExteriorNumericalAdvectiveFluxRusanov(self.safetyFactor,
+                                                                              self.mesh.exteriorElementBoundariesArray,
+                                                                              self.mesh.elementBoundaryElementsArray,
+                                                                              self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                              self.isDOFBoundary[ci],
+                                                                              inflowFlag[ci],
+                                                                              ebqe['n'],
+                                                                              self.ebqe[('u',ci)],
+                                                                              self.ebqe[('f',ci)],
+                                                                              self.ebqe[('df',ci,ci)],
+                                                                              ebqe[('u_advectiveNumericalFlux',ci)],
+                                                                              ebqe[('f_advectiveNumericalFlux',ci)],
+                                                                              ebqe[('df_advectiveNumericalFlux',ci,ci)],
+                                                                              q[('df_advectiveNumericalFlux',ci,ci)],
+                                                                              ebqe[('advectiveFlux',ci)],
+                                                                              ebqe[('dadvectiveFlux_left',ci,ci)])
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebqe:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                  self.mesh.exteriorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  self.isDOFBoundary[ck],
+                                                                                  ebqe['n'],
+                                                                                  self.ebqe[('a',ci,ck)],
+                                                                                  self.ebqe[('grad(phi)',ck)],
+                                                                                  self.ebqe[('u',ck)],
+                                                                                  ebqe[('a',ci,ck)],
+                                                                                  ebqe[('grad(phi)',ck)],
+                                                                                  ebqe[('u',ck)],
+                                                                                  self.exteriorPenalty(ebqe,ck),
+                                                                                  ebqe[('diffusiveFlux',ck,ci)])
+                    else:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               self.isDOFBoundary[ck],
+                                                                               ebqe['n'],
+                                                                               self.ebqe[('a',ci,ck)],
+                                                                               self.ebqe[('grad(phi)',ck)],
+                                                                               self.ebqe[('u',ck)],
+                                                                               ebqe[('a',ci,ck)],
+                                                                               ebqe[('grad(phi)',ck)],
+                                                                               ebqe[('u',ck)],
+                                                                               self.exteriorPenalty(ebqe,ck),
+                                                                               ebqe[('diffusiveFlux',ck,ci)])
+        #mwf add for inflow flux? needs to be removed
+        for ci in range(self.nc):
+            cnumericalFlux.calculateGlobalExteriorInflowNumericalAdvectiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               inflowFlag[ci],
+                                                                               ebqe[('inflowFlux',ci)],
+                                                                               ebqe['n'],
+                                                                               ebqe[('f_advectiveNumericalFlux',ci)],
+                                                                               ebqe[('df_advectiveNumericalFlux',ci,ci)],
+                                                                               ebqe[('advectiveFlux',ci)],
+                                                                               ebqe[('dadvectiveFlux_left',ci,ci)])
+class ConvexOneSonicPointNumericalFlux(Advection_DiagonalUpwind):
+    r"""
+    basic Godunov flux :math:`f_{num}(a,b) = max_{b<= u <= a} f(u)` if :math:`a >= b = min_{a<= u <= b} f(u)` otherwise
+    where there is only one sonic point, :math:`u_s` with :math:`f^{\prime}(u_s) = 0` and
+    :math:`f` is convex so :math:`f(u_s)` is a minimum
+
+    This class typically has to be "wrapped" for a given problem to specify the
+    correct sonic point and sonic flux
+    """
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 sonicPoint=0.0,sonicFlux=0.0):
+        Advection_DiagonalUpwind.__init__(self,vt,getPointwiseBoundaryConditions,
+                                          getAdvectiveFluxBoundaryConditions,
+                                          getDiffusiveFluxBoundaryConditions,
+                                          getPeriodicBoundaryConditions)
+        self.sonicPoint = sonicPoint
+        self.sonicFlux  = sonicFlux
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        for ci in range(self.nc):
+            cnumericalFlux.calculateInteriorNumericalAdvectiveFluxConvexOneSonicPoint(self.sonicPoint,
+                                                                                      self.sonicFlux,
+                                                                                      self.mesh.interiorElementBoundariesArray,
+                                                                                      self.mesh.elementBoundaryElementsArray,
+                                                                                      self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                      ebq['n'],
+                                                                                      ebq[('u',ci)],
+                                                                                      ebq[('f',ci)],
+                                                                                      ebq[('df',ci,ci)],
+                                                                                      ebq_global[('advectiveFlux',ci)],
+                                                                                      ebq_global[('dadvectiveFlux_left',ci,ci)],
+                                                                                      ebq_global[('dadvectiveFlux_right',ci,ci)])
+
+
+
+
 class HamiltonJacobi_DiagonalLesaintRaviart(NF_base):
     def __init__(self,vt,getPointwiseBoundaryConditions,
                  getAdvectiveFluxBoundaryConditions,
@@ -3029,6 +3720,239 @@ class HamiltonJacobi_DiagonalLesaintRaviart(NF_base):
 
 
 
+class HamiltonJacobi_DiagonalLesaintRaviart_Diffusion_IIPG(NF_base):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 speedEvaluationType=1):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions)
+        self.speedEvaluationType = int(speedEvaluationType)#1 -- use max, otherwise allow disc.
+        #self.outFlowOnly=True
+        for ci in range(self.nc):
+            self.advectiveNumericalFlux[ci] = False
+            self.diffusiveNumericalFlux[ci] = True
+            self.HamiltonJacobiNumericalFlux[ci] = True
+         #
+        self.scale_penalty = 1; self.penalty_floor = 0.0
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        for ci in range(self.nc):
+            cnumericalFlux.calculateInteriorLesaintRaviartNumericalFlux(self.speedEvaluationType,
+                                                                        self.mesh.interiorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        ebq['n'],
+                                                                        ebq[('u',ci)],
+                                                                        ebq[('H',ci)],
+                                                                        ebq[('dH',ci,ci)],
+                                                                        ebq[('HamiltonJacobiFlux',ci)],
+                                                                        ebq[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                        ebq[('dHamiltonJacobiFlux_right',ci,ci)])
+
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebq:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateInteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                               self.mesh.interiorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               ebq['n'],
+                                                                               ebq[('a',ci,ck)],
+                                                                               ebq[('grad(phi)',ck)],
+                                                                               ebq[('u',ck)],
+                                                                               ebq_global[('penalty')],
+                                                                               ebq_global[('diffusiveFlux',ck,ci)],
+                                                                               self.scale_penalty,
+                                                                               self.penalty_floor)
+                    else:
+                        cnumericalFlux.calculateInteriorNumericalDiffusiveFlux(self.mesh.interiorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               ebq['n'],
+                                                                               ebq[('a',ci,ck)],
+                                                                               ebq[('grad(phi)',ck)],
+                                                                               ebq[('u',ck)],
+                                                                               ebq_global[('penalty')],
+                                                                               ebq_global[('diffusiveFlux',ck,ci)],
+                                                                               self.scale_penalty,
+                                                                               self.penalty_floor)
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                #print "bc--------------------",bci
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        for ci in range(self.nc):
+            cnumericalFlux.calculateExteriorLesaintRaviartNumericalFlux(self.speedEvaluationType,
+                                                                        self.mesh.exteriorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        self.isDOFBoundary[ci],
+                                                                        inflowFlag[ci],
+                                                                        ebqe['n'],
+                                                                        self.ebqe[('u',ci)],
+                                                                        self.ebqe[('H',ci)],
+                                                                        self.ebqe[('dH',ci,ci)],
+                                                                        ebqe[('u',ci)],
+                                                                        ebqe[('H',ci)],
+                                                                        ebqe[('dH',ci,ci)],
+                                                                        ebqe[('HamiltonJacobiFlux',ci)],
+                                                                        ebqe[('dHamiltonJacobiFlux_left',ci,ci)])
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebqe:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                  self.mesh.exteriorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  self.isDOFBoundary[ck],
+                                                                                  ebqe['n'],
+                                                                                  self.ebqe[('a',ci,ck)],
+                                                                                  self.ebqe[('grad(phi)',ck)],
+                                                                                  self.ebqe[('u',ck)],
+                                                                                  ebqe[('a',ci,ck)],
+                                                                                  ebqe[('grad(phi)',ck)],
+                                                                                  ebqe[('u',ck)],
+                                                                                  self.exteriorPenalty(ebqe,ck),
+                                                                                  ebqe[('diffusiveFlux',ck,ci)],
+                                                                                  self.scale_penalty,
+                                                                                  self.penalty_floor)
+                    else:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               self.isDOFBoundary[ck],
+                                                                               ebqe['n'],
+                                                                               self.ebqe[('a',ci,ck)],
+                                                                               self.ebqe[('grad(phi)',ck)],
+                                                                               self.ebqe[('u',ck)],
+                                                                               ebqe[('a',ci,ck)],
+                                                                               ebqe[('grad(phi)',ck)],
+                                                                               ebqe[('u',ck)],
+                                                                               self.exteriorPenalty(ebqe,ck),
+                                                                               ebqe[('diffusiveFlux',ck,ci)],
+                                                                               self.scale_penalty,
+                                                                               self.penalty_floor)
+
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.hamiltonianIsImplicit[ci]:
+                cnumericalFlux.updateInteriorTwoSidedNumericalFluxJacobian(self.mesh.interiorElementBoundariesArray,
+                                                                           self.mesh.elementBoundaryElementsArray,
+                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                           ebq[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                           ebq[('dHamiltonJacobiFlux_right',ci,ci)],
+                                                                           ebq[('v',ci)],
+                                                                           fluxJacobian_hj[ci][ci])
+            if self.vt.timeIntegration.diffusionIsImplicit[ci]:
+                for ck in range(self.nc):
+                    if ('a',ci,ck) in ebq:
+                        for cj in range(self.nc):
+                            if (ck,cj) in dphi:
+                                if self.vt.sd:
+                                    cnumericalFlux.updateInteriorNumericalDiffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                                   dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                   self.mesh.interiorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   ebq['n'],
+                                                                                                   ebq[('a',ci,ck)],
+                                                                                                   ebq[('da',ci,ck,cj)],
+                                                                                                   ebq[('grad(phi)',ck)],
+                                                                                                   dphi[(ck,cj)].dof,
+                                                                                                   ebq[('v',cj)],
+                                                                                                   ebq[('grad(v)',cj)],
+                                                                                                   ebq_global['penalty'],
+                                                                                                   fluxJacobian[ci][cj],
+                                                                                                   self.scale_penalty,
+                                                                                                   self.penalty_floor)
+                                else:
+                                    cnumericalFlux.updateInteriorNumericalDiffusiveFluxJacobian(dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                self.mesh.interiorElementBoundariesArray,
+                                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                ebq['n'],
+                                                                                                ebq[('a',ci,ck)],
+                                                                                                ebq[('da',ci,ck,cj)],
+                                                                                                ebq[('grad(phi)',ck)],
+                                                                                                dphi[(ck,cj)].dof,
+                                                                                                ebq[('v',cj)],
+                                                                                                ebq[('grad(v)',cj)],
+                                                                                                ebq_global['penalty'],
+                                                                                                fluxJacobian[ci][cj],
+                                                                                                self.scale_penalty,
+                                                                                                self.penalty_floor)
+                #mwf debug
+                #import pdb
+                #pdb.set_trace()
+
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.hamiltonianIsImplicit[ci]:
+                cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            inflowFlag[ci],
+                                                                            ebqe[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                            ebqe[('v',ci)],
+                                                                            fluxJacobian_exterior[ci][ci])
+
+            if self.vt.timeIntegration.diffusionIsImplicit[ci]:
+                for ck in range(self.nc):
+                    if ('a',ci,ck) in ebqe:
+                        for cj in range(self.nc):
+                            if (ck,cj) in dphi:
+                                if self.vt.sd:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                                   dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                   self.mesh.exteriorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   self.isDOFBoundary[ck],
+                                                                                                   ebqe['n'],
+                                                                                                   ebqe[('a',ci,ck)],
+                                                                                                   ebqe[('da',ci,ck,cj)],
+                                                                                                   ebqe[('grad(phi)',ck)],
+                                                                                                   dphi[(ck,cj)].dof,
+                                                                                                   ebqe[('v',cj)],
+                                                                                                   ebqe[('grad(v)',cj)],
+                                                                                                   self.exteriorPenalty(ebqe,ck),
+                                                                                                   fluxJacobian_exterior[ci][cj],
+                                                                                                   self.scale_penalty,
+                                                                                                   self.penalty_floor)
+                                else:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian(dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                self.mesh.exteriorElementBoundariesArray,
+                                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                self.isDOFBoundary[ck],
+                                                                                                ebqe['n'],
+                                                                                                ebqe[('a',ci,ck)],
+                                                                                                ebqe[('da',ci,ck,cj)],
+                                                                                                ebqe[('grad(phi)',ck)],
+                                                                                                dphi[(ck,cj)].dof,
+                                                                                                ebqe[('v',cj)],
+                                                                                                ebqe[('grad(v)',cj)],
+                                                                                                self.exteriorPenalty(ebqe,ck),
+                                                                                                fluxJacobian_exterior[ci][cj],
+                                                                                                self.scale_penalty,
+                                                                                                self.penalty_floor)
+
     #        if self.vt.timeIntegration.diffusionIsImplicit[ci]:
      #           for ck in range(self.nc):
       #              if ebqe.has_key(('a',ci,ck)):
@@ -3051,12 +3975,975 @@ class HamiltonJacobi_DiagonalLesaintRaviart(NF_base):
                        #                                                                     self.scale_penalty,
                         #                                                                    self.penalty_floor)
 
+class HamiltonJacobi_DiagonalLesaintRaviart_Diffusion_SIPG_exterior(Diffusion_SIPG_exterior):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 speedEvaluationType=1):
+        Diffusion_SIPG_exterior.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions)
+        self.speedEvaluationType = int(speedEvaluationType)#1 -- use max, otherwise allow disc.
+        for ci in range(self.nc):
+            self.advectiveNumericalFlux[ci] = False
+            self.diffusiveNumericalFlux[ci] = True
+            self.HamiltonJacobiNumericalFlux[ci] = True
+        self.scale_penalty = 1
+        self.penalty_floor = 0.0
+        self.penalty_constant = 10.0
+    def setDirichletValues(self,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        for ci in range(self.nc):
+            cnumericalFlux.calculateExteriorLesaintRaviartNumericalFlux(self.speedEvaluationType,
+                                                                        self.mesh.exteriorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        self.isDOFBoundary[ci],
+                                                                        inflowFlag[ci],
+                                                                        ebqe['n'],
+                                                                        self.ebqe[('u',ci)],
+                                                                        self.ebqe[('H',ci)],
+                                                                        self.ebqe[('dH',ci,ci)],
+                                                                        ebqe[('u',ci)],
+                                                                        ebqe[('H',ci)],
+                                                                        ebqe[('dH',ci,ci)],
+                                                                        ebqe[('HamiltonJacobiFlux',ci)],
+                                                                        ebqe[('dHamiltonJacobiFlux_left',ci,ci)])
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebqe:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                  self.mesh.exteriorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  self.isDOFBoundary[ck],
+                                                                                  ebqe['n'],
+                                                                                  self.ebqe[('a',ci,ck)],
+                                                                                  self.ebqe[('grad(phi)',ck)],
+                                                                                  self.ebqe[('u',ck)],
+                                                                                  ebqe[('a',ci,ck)],
+                                                                                  ebqe[('grad(phi)',ck)],
+                                                                                  ebqe[('u',ck)],
+                                                                                  self.exteriorPenalty(ebqe,ck),
+                                                                                  ebqe[('diffusiveFlux',ck,ci)],
+                                                                                  self.scale_penalty,
+                                                                                  self.penalty_floor)
+                    else:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               self.isDOFBoundary[ck],
+                                                                               ebqe['n'],
+                                                                               self.ebqe[('a',ci,ck)],
+                                                                               self.ebqe[('grad(phi)',ck)],
+                                                                               self.ebqe[('u',ck)],
+                                                                               ebqe[('a',ci,ck)],
+                                                                               ebqe[('grad(phi)',ck)],
+                                                                               ebqe[('u',ck)],
+                                                                               self.exteriorPenalty(ebqe,ck),
+                                                                               ebqe[('diffusiveFlux',ck,ci)],
+                                                                               self.scale_penalty,
+                                                                               self.penalty_floor)
+
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.hamiltonianIsImplicit[ci]:
+                cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            inflowFlag[ci],
+                                                                            ebqe[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                            ebqe[('v',ci)],
+                                                                            fluxJacobian_exterior[ci][ci])
+
+            if self.vt.timeIntegration.diffusionIsImplicit[ci]:
+                for ck in range(self.nc):
+                    if ('a',ci,ck) in ebqe:
+                        for cj in range(self.nc):
+                            if (ck,cj) in dphi:
+                                if self.vt.sd:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                                   dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                   self.mesh.exteriorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   self.isDOFBoundary[ck],
+                                                                                                   ebqe['n'],
+                                                                                                   ebqe[('a',ci,ck)],
+                                                                                                   ebqe[('da',ci,ck,cj)],
+                                                                                                   ebqe[('grad(phi)',ck)],
+                                                                                                   dphi[(ck,cj)].dof,
+                                                                                                   ebqe[('v',cj)],
+                                                                                                   ebqe[('grad(v)',cj)],
+                                                                                                   self.exteriorPenalty(ebqe,ck),
+                                                                                                   fluxJacobian_exterior[ci][cj],
+                                                                                                   self.scale_penalty,
+                                                                                                   self.penalty_floor)
+                                else:
+                                    cnumericalFlux.updateExteriorNumericalDiffusiveFluxJacobian(dphi[(ck,cj)].femSpace.dofMap.l2g,
+                                                                                                self.mesh.exteriorElementBoundariesArray,
+                                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                self.isDOFBoundary[ck],
+                                                                                                ebqe['n'],
+                                                                                                ebqe[('a',ci,ck)],
+                                                                                                ebqe[('da',ci,ck,cj)],
+                                                                                                ebqe[('grad(phi)',ck)],
+                                                                                                dphi[(ck,cj)].dof,
+                                                                                                ebqe[('v',cj)],
+                                                                                                ebqe[('grad(v)',cj)],
+                                                                                                self.exteriorPenalty(ebqe,ck),
+                                                                                                fluxJacobian_exterior[ci][cj],
+                                                                                                self.scale_penalty,
+                                                                                                self.penalty_floor)
+
+# If using this flux, it adds the term  + p*\n to the existing HamiltonJacobiFlux.  Because this is
+# in a sense treating pressure (or pI) as a conservative advection velocity, but pressure is
+# not really being advected, it is important not to use this flux in combination with
+# an upwinding numericalFlux for the pressure variable.  Recommended ones are
+# ConstantAdvection_exterior or others of that type for pressure.
+#
+class HamiltonJacobi_Pressure_DiagonalLesaintRaviart_Diffusion_SIPG_exterior(HamiltonJacobi_DiagonalLesaintRaviart_Diffusion_SIPG_exterior):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 speedEvaluationType=1):
+        HamiltonJacobi_DiagonalLesaintRaviart_Diffusion_SIPG_exterior.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions,
+                 speedEvaluationType)
+        self.speedEvaluationType = int(speedEvaluationType)#1 -- use max, otherwise allow disc.
+        for ci in range(self.nc):
+            self.advectiveNumericalFlux[ci] = False
+            self.diffusiveNumericalFlux[ci] = True
+            self.HamiltonJacobiNumericalFlux[ci] = True
+        self.scale_penalty = 1
+        self.penalty_floor = 0.0
+        self.penalty_constant = 10.0
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        for ci in range(self.nc):
+            cnumericalFlux.calculateExteriorLesaintRaviartNumericalFlux(self.speedEvaluationType,
+                                                                        self.mesh.exteriorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        self.isDOFBoundary[ci],
+                                                                        inflowFlag[ci],
+                                                                        ebqe['n'],
+                                                                        self.ebqe[('u',ci)],
+                                                                        self.ebqe[('H',ci)],
+                                                                        self.ebqe[('dH',ci,ci)],
+                                                                        ebqe[('u',ci)],
+                                                                        ebqe[('H',ci)],
+                                                                        ebqe[('dH',ci,ci)],
+                                                                        ebqe[('HamiltonJacobiFlux',ci)],
+                                                                        ebqe[('dHamiltonJacobiFlux_left',ci,ci)])
+
+            # we add the term that technically should be an advective flux but since
+            # it is constant wrt variables here, we just add it to the HamiltonJacobiFlux
+            #  < div(p I), w> = < -p I, grad w > + <pI n, grad w>_{\partial\Lambda}
+            #
+            # so our term is  pIn = p \n  and since 'f' = pI, we just innerproduct
+            # with 'n' to get our term.
+            ebqe[('HamiltonJacobiFlux',ci)][:] += (ebqe[('f',ci)]*ebqe['n']).sum(-1)   #  + p N from advection terms
+            ebqe[('dHamiltonJacobiFlux_left',ci,ci)][:] += 0.0
+
+            for ck in range(self.nc):
+                if ('a',ci,ck) in ebqe:
+                    if self.vt.sd:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux_sd(self.vt.coefficients.sdInfo[(ci,ck)][0],self.vt.coefficients.sdInfo[(ci,ck)][1],
+                                                                                  self.mesh.exteriorElementBoundariesArray,
+                                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                  self.isDOFBoundary[ck],
+                                                                                  ebqe['n'],
+                                                                                  self.ebqe[('a',ci,ck)],
+                                                                                  self.ebqe[('grad(phi)',ck)],
+                                                                                  self.ebqe[('u',ck)],
+                                                                                  ebqe[('a',ci,ck)],
+                                                                                  ebqe[('grad(phi)',ck)],
+                                                                                  ebqe[('u',ck)],
+                                                                                  self.exteriorPenalty(ebqe,ck),
+                                                                                  ebqe[('diffusiveFlux',ck,ci)],
+                                                                                  self.scale_penalty,
+                                                                                  self.penalty_floor)
+                    else:
+                        cnumericalFlux.calculateExteriorNumericalDiffusiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                                               self.mesh.elementBoundaryElementsArray,
+                                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                               self.isDOFBoundary[ck],
+                                                                               ebqe['n'],
+                                                                               self.ebqe[('a',ci,ck)],
+                                                                               self.ebqe[('grad(phi)',ck)],
+                                                                               self.ebqe[('u',ck)],
+                                                                               ebqe[('a',ci,ck)],
+                                                                               ebqe[('grad(phi)',ck)],
+                                                                               ebqe[('u',ck)],
+                                                                               self.exteriorPenalty(ebqe,ck),
+                                                                               ebqe[('diffusiveFlux',ck,ci)],
+                                                                               self.scale_penalty,
+                                                                               self.penalty_floor)
+
+
+class DarcyFCFF_IIPG_exterior(NF_base):
+    """
+    weak dirichlet boundary conditions for Twophase_fc_ff class
+    """
+    hasInterior=False
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                         getAdvectiveFluxBoundaryConditions,
+                         getDiffusiveFluxBoundaryConditions)
+        self.hasInterior=False
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        pass
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                #mwf debug
+                #print "Advection_DiagonalUpwind_ext computing bcs ebNE=%d k=%d g=%s" % (ebNE,k,g(x,self.vt.timeIntegration.t))
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.sd:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCFF_sd(self.vt.coefficients.sdInfo[(0,1)][0],self.vt.coefficients.sdInfo[(0,1)][1],
+                                                                            self.vt.coefficients.sdInfo[(1,0)][0],self.vt.coefficients.sdInfo[(1,0)][1],
+                                                                            self.vt.coefficients.sdInfo[(1,1)][0],self.vt.coefficients.sdInfo[(1,1)][1],
+                                                                            self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            self.isDOFBoundary[0],
+                                                                            self.isDOFBoundary[1],
+                                                                            ebqe['n'],
+                                                                            self.ebqe[('f',1)],
+                                                                            self.ebqe[('a',0,1)],
+                                                                            self.ebqe[('a',1,0)],
+                                                                            self.ebqe[('a',1,1)],
+                                                                            self.ebqe[('grad(phi)',0)],
+                                                                            self.ebqe[('grad(phi)',1)],
+                                                                            self.ebqe[('u',0)],
+                                                                            self.ebqe[('u',1)],
+                                                                            ebqe[('f',1)],
+                                                                            ebqe[('df',1,0)],#no dependence on u_m unless compressible
+                                                                            ebqe[('a',0,1)],
+                                                                            ebqe[('a',1,0)],
+                                                                            ebqe[('a',1,1)],
+                                                                            ebqe[('grad(phi)',0)],
+                                                                            ebqe[('grad(phi)',1)],
+                                                                            ebqe[('u',0)],
+                                                                            ebqe[('u',1)],
+                                                                            ebqe[('penalty')],
+                                                                            ebqe[('penalty')],
+                                                                            ebqe[('advectiveFlux',1)],
+                                                                            ebqe[('dadvectiveFlux_left',1,0)],#(ci,cj)
+                                                                            ebqe[('diffusiveFlux',1,0)], #(ck,ci)
+                                                                            ebqe[('diffusiveFlux',0,1)],
+                                                                            ebqe[('diffusiveFlux',1,1)])
+        else:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCFF(self.mesh.exteriorElementBoundariesArray,
+                                                                         self.mesh.elementBoundaryElementsArray,
+                                                                         self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                         self.isDOFBoundary[0],
+                                                                         self.isDOFBoundary[1],
+                                                                         ebqe['n'],
+                                                                         self.ebqe[('f',1)],
+                                                                         self.ebqe[('a',0,1)],
+                                                                         self.ebqe[('a',1,0)],
+                                                                         self.ebqe[('a',1,1)],
+                                                                         self.ebqe[('grad(phi)',0)],
+                                                                         self.ebqe[('grad(phi)',1)],
+                                                                         self.ebqe[('u',0)],
+                                                                         self.ebqe[('u',1)],
+                                                                         ebqe[('f',1)],
+                                                                         ebqe[('df',1,0)],#no dependence on u_m unless compressible
+                                                                         ebqe[('a',0,1)],
+                                                                         ebqe[('a',1,0)],
+                                                                         ebqe[('a',1,1)],
+                                                                         ebqe[('grad(phi)',0)],
+                                                                         ebqe[('grad(phi)',1)],
+                                                                         ebqe[('u',0)],
+                                                                         ebqe[('u',1)],
+                                                                         ebqe[('penalty')],
+                                                                         ebqe[('penalty')],
+                                                                         ebqe[('advectiveFlux',1)],
+                                                                         ebqe[('dadvectiveFlux_left',1,0)],#(ci,cj)
+                                                                         ebqe[('diffusiveFlux',1,0)], #(ck,ci)
+                                                                         ebqe[('diffusiveFlux',0,1)],
+                                                                         ebqe[('diffusiveFlux',1,1)])
+
+
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        ci = 1;
+        if self.vt.timeIntegration.advectionIsImplicit[ci]:
+            for cj in [0]:#no dependence on u_m unless compressible
+                cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            inflowFlag[ci],#not evaluated right now
+                                                                            ebqe[('dadvectiveFlux_left',ci,cj)],
+                                                                            ebqe[('v',cj)],
+                                                                            fluxJacobian_exterior[ci][cj])
+        if (self.vt.timeIntegration.diffusionIsImplicit[0] or self.vt.timeIntegration.diffusionIsImplicit[1]):
+            #assume the u_w and u_m spaces are the same right now
+            l2g = dphi[(1,1)].femSpace.dofMap.l2g; v   = ebqe[('v',1)]; grad_v = ebqe[('grad(v)',1)];
+            if self.vt.sd:
+                cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCFF_diffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(0,1)][0],self.vt.coefficients.sdInfo[(0,1)][1],
+                                                                                                      self.vt.coefficients.sdInfo[(1,0)][0],self.vt.coefficients.sdInfo[(1,0)][1],
+                                                                                                      self.vt.coefficients.sdInfo[(1,1)][0],self.vt.coefficients.sdInfo[(1,1)][1],
+                                                                                                      l2g,
+                                                                                                      self.mesh.exteriorElementBoundariesArray,
+                                                                                                      self.mesh.elementBoundaryElementsArray,
+                                                                                                      self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                      self.isDOFBoundary[0],
+                                                                                                      self.isDOFBoundary[1],
+                                                                                                      ebqe['n'],
+                                                                                                      ebqe[('f',1)],
+                                                                                                      ebqe[('df',1,0)],
+                                                                                                      ebqe[('a',0,1)],
+                                                                                                      ebqe[('da',0,1,0)],
+                                                                                                      ebqe[('da',0,1,1)],
+                                                                                                      ebqe[('a',1,0)],
+                                                                                                      ebqe[('da',1,0,0)],
+                                                                                                      ebqe[('da',1,0,1)],
+                                                                                                      ebqe[('a',1,1)],
+                                                                                                      ebqe[('da',1,1,0)],
+                                                                                                      ebqe[('da',1,1,1)],
+                                                                                                      ebqe[('grad(phi)',0)],
+                                                                                                      ebqe[('grad(phi)',1)],
+                                                                                                      dphi[(0,0)].dof,
+                                                                                                      dphi[(0,1)].dof,
+                                                                                                      dphi[(1,0)].dof,
+                                                                                                      dphi[(1,1)].dof,
+                                                                                                      ebqe[('u',0)],
+                                                                                                      ebqe[('u',1)],
+                                                                                                      v,
+                                                                                                      grad_v,
+                                                                                                      ebqe[('penalty')],
+                                                                                                      ebqe[('penalty')],
+                                                                                                      fluxJacobian_exterior[0][0],
+                                                                                                      fluxJacobian_exterior[0][1],
+                                                                                                      fluxJacobian_exterior[1][0],
+                                                                                                      fluxJacobian_exterior[1][1])
+            else:
+                cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCFF_diffusiveFluxJacobian(l2g,
+                                                                                                   self.mesh.exteriorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   self.isDOFBoundary[0],
+                                                                                                   self.isDOFBoundary[1],
+                                                                                                   ebqe['n'],
+                                                                                                   ebqe[('f',1)],
+                                                                                                   ebqe[('df',1,0)],
+                                                                                                   ebqe[('a',0,1)],
+                                                                                                   ebqe[('da',0,1,0)],
+                                                                                                   ebqe[('da',0,1,1)],
+                                                                                                   ebqe[('a',1,0)],
+                                                                                                   ebqe[('da',1,0,0)],
+                                                                                                   ebqe[('da',1,0,1)],
+                                                                                                   ebqe[('a',1,1)],
+                                                                                                   ebqe[('da',1,1,0)],
+                                                                                                   ebqe[('da',1,1,1)],
+                                                                                                   ebqe[('grad(phi)',0)],
+                                                                                                   ebqe[('grad(phi)',1)],
+                                                                                                   dphi[(0,0)].dof,
+                                                                                                   dphi[(0,1)].dof,
+                                                                                                   dphi[(1,0)].dof,
+                                                                                                   dphi[(1,1)].dof,
+                                                                                                   ebqe[('u',0)],
+                                                                                                   ebqe[('u',1)],
+                                                                                                   v,
+                                                                                                   grad_v,
+                                                                                                   ebqe[('penalty')],
+                                                                                                   ebqe[('penalty')],
+                                                                                                   fluxJacobian_exterior[0][0],
+                                                                                                   fluxJacobian_exterior[0][1],
+                                                                                                   fluxJacobian_exterior[1][0],
+                                                                                                   fluxJacobian_exterior[1][1])
+
+
+class DarcyFC_IIPG_exterior(NF_base):
+    r"""
+    weak dirichlet boundary conditions for Twophase_fc class
+
+    .. todo::
+       - put in nonlinear bc for setting :math:`\psi_n = \psi_n^b`
+       - put in bc that switches flux and dirichlet types
+    """
+    hasInterior=False
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions)
+        #hold Dirichlet values for \psi_n (non-wetting phase head)
+        #also need extra psi_n entries that aren't part of default quadrature
+        for term in ['psi_n_bc','psi_n',('dpsi_n',0),('dpsi_n',1),'sw']:
+            self.ebqe[term] = numpy.zeros(self.ebqe[('u',1)].shape,'d')
+        self.hasInterior=False
+        self.penalty_constant = 2.0
+        self.penalty_power = 1.0
+        self.fluxBoundaryFlags = {0:0,1:0}#default is no-flow
+        for ci in range(2):
+            if vt.fluxBoundaryConditions[ci] == 'outFlow':
+                self.fluxBoundaryFlags[ci] = 1
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        pass
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                if self.isDOFBoundary[ci][ebNE,k] == 2:
+                    self.ebqe['psi_n_bc'][ebNE,k] = g(x,self.vt.timeIntegration.t)
+                else:
+                    self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+#         if ebqe.has_key(('f',0)) and ebqe.has_key(('f',1)):
+#             cnumericalFlux.calculateGlobalExteriorNumericalAdvectiveFlux_DarcyFC(self.mesh.exteriorElementBoundariesArray,
+#                                                                                  self.mesh.elementBoundaryElementsArray,
+#                                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+#                                                                                  self.isDOFBoundary[0],
+#                                                                                  self.isDOFBoundary[1],
+#                                                                                  ebqe['n'],
+#                                                                                  self.ebqe[('u',0)],
+#                                                                                  self.ebqe[('u',1)],
+#                                                                                  self.ebqe[('f',0)],
+#                                                                                  self.ebqe[('df',0,0)],
+#                                                                                  self.ebqe[('df',0,1)],
+#                                                                                  self.ebqe[('f',1)],
+#                                                                                  self.ebqe[('df',1,0)],
+#                                                                                  self.ebqe[('df',1,1)],
+#                                                                                  ebqe[('u',0)],
+#                                                                                  ebqe[('u',1)],
+#                                                                                  ebqe[('f',0)],
+#                                                                                  ebqe[('df',0,0)],
+#                                                                                  ebqe[('df',0,1)],
+#                                                                                  ebqe[('f',1)],
+#                                                                                  ebqe[('df',1,0)],
+#                                                                                  ebqe[('df',1,1)],
+#                                                                                  ebqe[('advectiveFlux',0)],
+#                                                                                  ebqe[('dadvectiveFlux_left',0,0)],
+#                                                                                  ebqe[('dadvectiveFlux_left',0,1)],
+#                                                                                  ebqe[('advectiveFlux',1)],
+#                                                                                  ebqe[('dadvectiveFlux_left',1,0)],
+#                                                                                  ebqe[('dadvectiveFlux_left',1,1)])
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        if self.vt.sd:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFC_sd(self.vt.coefficients.sdInfo[(0,0)][0],self.vt.coefficients.sdInfo[(0,0)][1],
+                                                                          self.vt.coefficients.sdInfo[(1,1)][0],self.vt.coefficients.sdInfo[(1,1)][1],
+                                                                          self.mesh.exteriorElementBoundariesArray,
+                                                                          self.mesh.elementBoundaryElementsArray,
+                                                                          self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                          self.isDOFBoundary[0],
+                                                                          self.isDOFBoundary[1],
+                                                                          self.fluxBoundaryFlags[0],
+                                                                          self.fluxBoundaryFlags[1],
+                                                                          ebqe['n'],
+                                                                          self.ebqe[('a',0,0)],
+                                                                          self.ebqe[('a',1,1)],
+                                                                          self.ebqe[('grad(phi)',0)],
+                                                                          self.ebqe[('grad(phi)',1)],
+                                                                          self.ebqe[('u',0)],
+                                                                          self.ebqe[('u',1)],
+                                                                          self.ebqe['psi_n_bc'],
+                                                                          ebqe[('a',0,0)],
+                                                                          ebqe[('a',1,1)],
+                                                                          ebqe[('grad(phi)',0)],
+                                                                          ebqe[('grad(phi)',1)],
+                                                                          ebqe[('u',0)],
+                                                                          ebqe[('u',1)],
+                                                                          ebqe['psi_n'],
+                                                                          ebqe[('penalty')],
+                                                                          ebqe[('penalty')],
+                                                                          ebqe[('diffusiveFlux',0,0)], #(ck,ci)
+                                                                          ebqe[('diffusiveFlux',1,1)])
+        else:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFC(self.mesh.exteriorElementBoundariesArray,
+                                                                       self.mesh.elementBoundaryElementsArray,
+                                                                       self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                       self.isDOFBoundary[0],
+                                                                       self.isDOFBoundary[1],
+                                                                       self.fluxBoundaryFlags[0],
+                                                                       self.fluxBoundaryFlags[1],
+                                                                       ebqe['n'],
+                                                                       self.ebqe[('a',0,0)],
+                                                                       self.ebqe[('a',1,1)],
+                                                                       self.ebqe[('grad(phi)',0)],
+                                                                       self.ebqe[('grad(phi)',1)],
+                                                                       self.ebqe[('u',0)],
+                                                                       self.ebqe[('u',1)],
+                                                                       self.ebqe['psi_n_bc'],
+                                                                       ebqe[('a',0,0)],
+                                                                       ebqe[('a',1,1)],
+                                                                       ebqe[('grad(phi)',0)],
+                                                                       ebqe[('grad(phi)',1)],
+                                                                       ebqe[('u',0)],
+                                                                       ebqe[('u',1)],
+                                                                       ebqe['psi_n'],
+                                                                       ebqe[('penalty')],
+                                                                       ebqe[('penalty')],
+                                                                       ebqe[('diffusiveFlux',0,0)], #(ck,ci)
+                                                                       ebqe[('diffusiveFlux',1,1)])
+        #print "DarcyFC exterior advectiveFlux[0]=%s \n advectiveFlux[1]=%s " % (ebqe[('advectiveFlux',0)],ebqe[('advectiveFlux',1)])
+        #print "DarcyFC exterior diffusiveFlux[0]=%s \n diffusiveFlux[1]=%s " % (ebqe[('diffusiveFlux',0,0)],ebqe[('diffusiveFlux',1,1)])
+
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+#         for ci in range(self.nc):
+#              if self.vt.timeIntegration.advectionIsImplicit[ci]:
+#                 for cj in range(self.nc):
+#                     if ebqe.has_key(('df',ci,cj)):
+#                         cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+#                                                                                     self.mesh.elementBoundaryElementsArray,
+#                                                                                     self.mesh.elementBoundaryLocalElementBoundariesArray,
+#                                                                                     inflowFlag[ci],#not used
+#                                                                                     ebqe[('dadvectiveFlux_left',ci,cj)],
+#                                                                                     ebqe[('v',cj)],
+#                                                                                     fluxJacobian_exterior[ci][cj])
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+
+        if (self.vt.timeIntegration.diffusionIsImplicit[0] or self.vt.timeIntegration.diffusionIsImplicit[1]):
+            #assume the u_w and u_m spaces are the same right now
+            l2g_local = dphi[(0,0)].femSpace.dofMap.l2g; v   = ebqe[('v',0)]; grad_v = ebqe[('grad(v)',0)];
+            if self.vt.sd:
+                cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFC_diffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(0,0)][0],self.vt.coefficients.sdInfo[(0,0)][1],
+                                                                                                    self.vt.coefficients.sdInfo[(1,1)][0],self.vt.coefficients.sdInfo[(1,1)][1],
+                                                                                                    l2g_local,
+                                                                                                    self.mesh.exteriorElementBoundariesArray,
+                                                                                                    self.mesh.elementBoundaryElementsArray,
+                                                                                                    self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                    self.isDOFBoundary[0],
+                                                                                                    self.isDOFBoundary[1],
+                                                                                                    self.fluxBoundaryFlags[0],
+                                                                                                    self.fluxBoundaryFlags[1],
+                                                                                                    ebqe['n'],
+                                                                                                    ebqe[('a',0,0)],
+                                                                                                    ebqe[('da',0,0,0)],
+                                                                                                    ebqe[('da',0,0,1)],
+                                                                                                    ebqe[('a',1,1)],
+                                                                                                    ebqe[('da',1,1,0)],
+                                                                                                    ebqe[('da',1,1,1)],
+                                                                                                    ebqe[('grad(phi)',0)],
+                                                                                                    ebqe[('grad(phi)',1)],
+                                                                                                    dphi[(0,0)].dof,
+                                                                                                    dphi[(0,1)].dof,
+                                                                                                    dphi[(1,0)].dof,
+                                                                                                    dphi[(1,1)].dof,
+                                                                                                    ebqe[('u',0)],
+                                                                                                    ebqe[('u',1)],
+                                                                                                    ebqe['psi_n'],
+                                                                                                    ebqe[('dpsi_n',0)],
+                                                                                                    ebqe[('dpsi_n',1)],
+                                                                                                    v,
+                                                                                                    grad_v,
+                                                                                                    ebqe[('penalty')],
+                                                                                                    ebqe[('penalty')],
+                                                                                                    fluxJacobian_exterior[0][0],
+                                                                                                    fluxJacobian_exterior[0][1],
+                                                                                                    fluxJacobian_exterior[1][0],
+                                                                                                    fluxJacobian_exterior[1][1])
+            else:
+                cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFC_diffusiveFluxJacobian(l2g_local,
+                                                                                                 self.mesh.exteriorElementBoundariesArray,
+                                                                                                 self.mesh.elementBoundaryElementsArray,
+                                                                                                 self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                 self.isDOFBoundary[0],
+                                                                                                 self.isDOFBoundary[1],
+                                                                                                 self.fluxBoundaryFlags[0],
+                                                                                                 self.fluxBoundaryFlags[1],
+                                                                                                 ebqe['n'],
+                                                                                                 ebqe[('a',0,0)],
+                                                                                                 ebqe[('da',0,0,0)],
+                                                                                                 ebqe[('da',0,0,1)],
+                                                                                                 ebqe[('a',1,1)],
+                                                                                                 ebqe[('da',1,1,0)],
+                                                                                                 ebqe[('da',1,1,1)],
+                                                                                                 ebqe[('grad(phi)',0)],
+                                                                                                 ebqe[('grad(phi)',1)],
+                                                                                                 dphi[(0,0)].dof,
+                                                                                                 dphi[(0,1)].dof,
+                                                                                                 dphi[(1,0)].dof,
+                                                                                                 dphi[(1,1)].dof,
+                                                                                                 ebqe[('u',0)],
+                                                                                                 ebqe[('u',1)],
+                                                                                                 ebqe['psi_n'],
+                                                                                                 ebqe[('dpsi_n',0)],
+                                                                                                 ebqe[('dpsi_n',1)],
+                                                                                                 v,
+                                                                                                 grad_v,
+                                                                                                 ebqe[('penalty')],
+                                                                                                 ebqe[('penalty')],
+                                                                                                 fluxJacobian_exterior[0][0],
+                                                                                                 fluxJacobian_exterior[0][1],
+                                                                                                 fluxJacobian_exterior[1][0],
+                                                                                                 fluxJacobian_exterior[1][1])
+
             #
             #print "DarcyFC exterior fluxJacobian[0][0]=%s \n fluxJacobian[0][1]=%s " % (fluxJacobian_exterior[0][0],fluxJacobian_exterior[0][1])
             #mwf debug
             #import pdb
             #pdb.set_trace()
 
+class DarcyFCPP_IIPG_exterior(NF_base):
+    r"""
+    weak dirichlet boundary conditions for Twophase_fc class
+
+    .. todo::
+       - put in nonlinear bc for setting :math:`\psi_n = \psi_n^b`
+       - put in bc that switches flux and dirichlet types
+    """
+    hasInterior=False
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions)
+        #hold Dirichlet values for \psi_n (non-wetting phase head)
+        #also need extra psi_n entries that aren't part of default quadrature
+        for term in ['psi_n_bc','psi_n',('dpsi_n',0),('dpsi_n',1),'sw']:
+            self.ebqe[term] = numpy.zeros(self.ebqe[('u',1)].shape,'d')
+        self.hasInterior=False
+        self.penalty_constant = 2.0
+        self.penalty_power = 1.0
+        self.fluxBoundaryFlags = {0:0,1:0}#default is no-flow
+        for ci in range(2):
+            if vt.fluxBoundaryConditions[ci] == 'outFlow':
+                self.fluxBoundaryFlags[ci] = 1
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        pass
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                if self.isDOFBoundary[ci][ebNE,k] == 2:
+                    self.ebqe['psi_n_bc'][ebNE,k] = g(x,self.vt.timeIntegration.t)
+                else:
+                    self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+                #mwf debug
+                #import pdb
+                #pdb.set_trace()
+                #print "DarcyFCPP g(%s,%s)= %s " % (x,self.vt.timeIntegration.t,g(x,self.vt.timeIntegration.t))
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        #how to handle flux boundary conditions, since usual advective/diffusive split doesn't apply here
+
+        if self.vt.sd:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCPP_sd(self.vt.coefficients.sdInfo[(0,0)][0],self.vt.coefficients.sdInfo[(0,0)][1],
+                                                                            self.vt.coefficients.sdInfo[(1,1)][0],self.vt.coefficients.sdInfo[(1,1)][1],
+                                                                            self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            self.isDOFBoundary[0],
+                                                                            self.isDOFBoundary[1],
+                                                                            self.fluxBoundaryFlags[0],
+                                                                            self.fluxBoundaryFlags[1],
+                                                                            ebqe['n'],
+                                                                            self.ebqe[('a',0,0)],
+                                                                            self.ebqe[('a',1,1)],
+                                                                            self.ebqe[('grad(phi)',0)],
+                                                                            self.ebqe[('grad(phi)',1)],
+                                                                            self.ebqe[('u',0)],
+                                                                            self.ebqe[('u',1)],
+                                                                            self.ebqe['psi_n_bc'],
+                                                                            ebqe[('a',0,0)],
+                                                                            ebqe[('a',1,1)],
+                                                                            ebqe[('grad(phi)',0)],
+                                                                            ebqe[('grad(phi)',1)],
+                                                                            ebqe[('u',0)],
+                                                                            ebqe[('u',1)],
+                                                                            ebqe['psi_n'],
+                                                                            ebqe[('penalty')],
+                                                                            ebqe[('penalty')],
+                                                                            ebqe[('diffusiveFlux',0,0)], #(ck,ci)
+                                                                            ebqe[('diffusiveFlux',1,1)])
+        else:
+            cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCPP(self.mesh.exteriorElementBoundariesArray,
+                                                                         self.mesh.elementBoundaryElementsArray,
+                                                                         self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                         self.isDOFBoundary[0],
+                                                                         self.isDOFBoundary[1],
+                                                                         self.fluxBoundaryFlags[0],
+                                                                         self.fluxBoundaryFlags[1],
+                                                                         ebqe['n'],
+                                                                         self.ebqe[('a',0,0)],
+                                                                         self.ebqe[('a',1,1)],
+                                                                         self.ebqe[('grad(phi)',0)],
+                                                                         self.ebqe[('grad(phi)',1)],
+                                                                         self.ebqe[('u',0)],
+                                                                         self.ebqe[('u',1)],
+                                                                         self.ebqe['psi_n_bc'],
+                                                                         ebqe[('a',0,0)],
+                                                                         ebqe[('a',1,1)],
+                                                                         ebqe[('grad(phi)',0)],
+                                                                         ebqe[('grad(phi)',1)],
+                                                                         ebqe[('u',0)],
+                                                                         ebqe[('u',1)],
+                                                                         ebqe['psi_n'],
+                                                                         ebqe[('penalty')],
+                                                                         ebqe[('penalty')],
+                                                                         ebqe[('diffusiveFlux',0,0)], #(ck,ci)
+                                                                         ebqe[('diffusiveFlux',1,1)])
+        #print "DarcyFCPP exterior diffusiveFlux[0]=%s \n diffusiveFlux[1]=%s " % (ebqe[('diffusiveFlux',0,0)],ebqe[('diffusiveFlux',1,1)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        if (self.vt.timeIntegration.diffusionIsImplicit[0] or self.vt.timeIntegration.diffusionIsImplicit[1]):
+            #assume the u_w and u_m spaces are the same right now
+            l2g_local = dphi[(0,0)].femSpace.dofMap.l2g; v   = ebqe[('v',0)]; grad_v = ebqe[('grad(v)',0)];
+            if self.vt.sd:
+                cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCPP_diffusiveFluxJacobian_sd(self.vt.coefficients.sdInfo[(0,0)][0],self.vt.coefficients.sdInfo[(0,0)][1],
+                                                                                                      self.vt.coefficients.sdInfo[(1,1)][0],self.vt.coefficients.sdInfo[(1,1)][1],
+                                                                                                      l2g_local,
+                                                                                                      self.mesh.exteriorElementBoundariesArray,
+                                                                                                      self.mesh.elementBoundaryElementsArray,
+                                                                                                      self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                      self.isDOFBoundary[0],
+                                                                                                      self.isDOFBoundary[1],
+                                                                                                      self.fluxBoundaryFlags[0],
+                                                                                                      self.fluxBoundaryFlags[1],
+                                                                                                      ebqe['n'],
+                                                                                                      ebqe[('a',0,0)],
+                                                                                                      ebqe[('da',0,0,0)],
+                                                                                                      ebqe[('da',0,0,1)],
+                                                                                                      ebqe[('a',1,1)],
+                                                                                                      ebqe[('da',1,1,0)],
+                                                                                                      ebqe[('da',1,1,1)],
+                                                                                                      ebqe[('grad(phi)',0)],
+                                                                                                      ebqe[('grad(phi)',1)],
+                                                                                                      dphi[(0,0)].dof,
+                                                                                                      dphi[(0,1)].dof,
+                                                                                                      dphi[(1,0)].dof,
+                                                                                                      dphi[(1,1)].dof,
+                                                                                                      ebqe[('u',0)],
+                                                                                                      ebqe[('u',1)],
+                                                                                                      ebqe['psi_n'],
+                                                                                                      ebqe[('dpsi_n',0)],
+                                                                                                      ebqe[('dpsi_n',1)],
+                                                                                                      v,
+                                                                                                      grad_v,
+                                                                                                      ebqe[('penalty')],
+                                                                                                      ebqe[('penalty')],
+                                                                                                      fluxJacobian_exterior[0][0],
+                                                                                                      fluxJacobian_exterior[0][1],
+                                                                                                      fluxJacobian_exterior[1][0],
+                                                                                                      fluxJacobian_exterior[1][1])
+            else:
+                cnumericalFlux.calculateGlobalExteriorNumericalFluxDarcyFCPP_diffusiveFluxJacobian(l2g_local,
+                                                                                                   self.mesh.exteriorElementBoundariesArray,
+                                                                                                   self.mesh.elementBoundaryElementsArray,
+                                                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                   self.isDOFBoundary[0],
+                                                                                                   self.isDOFBoundary[1],
+                                                                                                   self.fluxBoundaryFlags[0],
+                                                                                                   self.fluxBoundaryFlags[1],
+                                                                                                   ebqe['n'],
+                                                                                                   ebqe[('a',0,0)],
+                                                                                                   ebqe[('da',0,0,0)],
+                                                                                                   ebqe[('da',0,0,1)],
+                                                                                                   ebqe[('a',1,1)],
+                                                                                                   ebqe[('da',1,1,0)],
+                                                                                                   ebqe[('da',1,1,1)],
+                                                                                                   ebqe[('grad(phi)',0)],
+                                                                                                   ebqe[('grad(phi)',1)],
+                                                                                                   dphi[(0,0)].dof,
+                                                                                                   dphi[(0,1)].dof,
+                                                                                                   dphi[(1,0)].dof,
+                                                                                                   dphi[(1,1)].dof,
+                                                                                                   ebqe[('u',0)],
+                                                                                                   ebqe[('u',1)],
+                                                                                                   ebqe['psi_n'],
+                                                                                                   ebqe[('dpsi_n',0)],
+                                                                                                   ebqe[('dpsi_n',1)],
+                                                                                                   v,
+                                                                                                   grad_v,
+                                                                                                   ebqe[('penalty')],
+                                                                                                   ebqe[('penalty')],
+                                                                                                   fluxJacobian_exterior[0][0],
+                                                                                                   fluxJacobian_exterior[0][1],
+                                                                                                   fluxJacobian_exterior[1][0],
+                                                                                                   fluxJacobian_exterior[1][1])
+
+class ShallowWater_1D(NF_base):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 h_eps=1.0e-8,
+                 tol_u=1.0e-8):
+        self.h_eps=h_eps
+        self.tol_u=tol_u
+        self.g = vt.coefficients.g
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions)
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        cnumericalFlux.calculateInteriorNumericalFluxShallowWater_1D(self.h_eps,
+                                                                     self.tol_u,
+                                                                     self.g,
+                                                                     self.mesh.interiorElementBoundariesArray,
+                                                                     self.mesh.elementBoundaryElementsArray,
+                                                                     self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                     ebq['n'],
+                                                                     ebq[('u',0)],
+                                                                     ebq[('u',1)],
+                                                                     ebq_global[('advectiveFlux',0)],
+                                                                     ebq_global[('advectiveFlux',1)])
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        cnumericalFlux.calculateExteriorNumericalFluxShallowWater_1D(self.mesh.nExteriorElementBoundaries_global,
+                                                                     self.h_eps,
+                                                                     self.tol_u,
+                                                                     self.g,
+                                                                     ebqe['n'],
+                                                                     ebqe[('u',0)],
+                                                                     ebqe[('u',1)],
+                                                                     self.ebqe[('u',0)],
+                                                                     self.ebqe[('u',1)],
+                                                                     ebqe[('advectiveFlux',0)],
+                                                                     ebqe[('advectiveFlux',1)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+class ShallowWaterHLL_1D(NF_base):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 h_eps=1.0e-8,#1.0e-8
+                 tol_u=1.0e-8):
+        self.h_eps=h_eps
+        self.tol_u=tol_u
+        self.g = vt.coefficients.g
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions)
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        cnumericalFlux.calculateInteriorNumericalFluxShallowWaterHLL_1D(self.h_eps,
+                                                                        self.tol_u,
+                                                                        self.g,
+                                                                        self.mesh.interiorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        ebq['n'],
+                                                                        ebq[('u',0)],
+                                                                        ebq[('u',1)],
+                                                                        ebq_global[('advectiveFlux',0)],
+                                                                        ebq_global[('advectiveFlux',1)])
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        cnumericalFlux.calculateExteriorNumericalFluxShallowWaterHLL_1D(self.mesh.nExteriorElementBoundaries_global,
+                                                                        self.h_eps,
+                                                                        self.tol_u,
+                                                                        self.g,
+                                                                        ebqe['n'],
+                                                                        ebqe[('u',0)],
+                                                                        ebqe[('u',1)],
+                                                                        self.ebqe[('u',0)],
+                                                                        self.ebqe[('u',1)],
+                                                                        ebqe[('advectiveFlux',0)],
+                                                                        ebqe[('advectiveFlux',1)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        pass
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        pass
 class ShallowWater_2D(NF_base):
     def __init__(self,vt,getPointwiseBoundaryConditions,
                  getAdvectiveFluxBoundaryConditions,
@@ -3239,6 +5126,186 @@ class RusanovNumericalFlux(RusanovNumericalFlux_Diagonal):
 
 
 
+class RusanovLDG(Diffusion_LDG):
+    """
+    combine Rusanov flux for advection and LDG for diffusion
+    right now advection jacobian is not calculated
+    """
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+
+        Diffusion_LDG.__init__(self,vt,getPointwiseBoundaryConditions,
+                              getAdvectiveFluxBoundaryConditions,
+                              getDiffusiveFluxBoundaryConditions)
+        self.safetyFactor=1.1
+        self.ebqe['eigen_bound']=numpy.copy(self.ebqe[('u',0)])
+        if 'eigen_bound' not in self.vt.q:
+            self.vt.q['eigen_bound']=numpy.copy(self.vt.q[('u',0)])
+        #add extra terms that can be lagged specifically for advective flux. Time integrator has to do this though
+        for ci in range(self.nc):
+            #ebq
+            vt.ebq[('u_advectiveNumericalFlux',ci)]= vt.ebq[('u',ci)]
+            if ('f',ci) in vt.ebq:
+                vt.ebq[('f_advectiveNumericalFlux',ci)]= vt.ebq[('f',ci)]
+            for cj in range(self.nc):
+                if ('df',ci,cj) in vt.ebq:
+                    vt.ebq[('df_advectiveNumericalFlux',ci,cj)]= vt.ebq[('df',ci,cj)]
+                if ('df',ci,cj) in vt.q:
+                    vt.q[('df_advectiveNumericalFlux',ci,cj)] = vt.q[('df',ci,cj)]
+            #ebqe
+            vt.ebqe[('u_advectiveNumericalFlux',ci)]= vt.ebqe[('u',ci)]
+            if ('f',ci) in vt.ebqe:
+                vt.ebqe[('f_advectiveNumericalFlux',ci)]= vt.ebqe[('f',ci)]
+            for cj in range(self.nc):
+                if ('df',ci,cj) in vt.ebqe:
+                    vt.ebqe[('df_advectiveNumericalFlux',ci,cj)]= vt.ebqe[('df',ci,cj)]
+
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        Diffusion_LDG.calculateInteriorNumericalFlux(self,q,ebq,ebq_global)
+        #now Rusanov for advection
+        self.vt.q['eigen_bound'].fill(0.0)
+        for ci in range(self.nc):
+            self.vt.q['eigen_bound']=numpy.maximum(numpy.absolute(q[('cfl',ci)]),self.vt.q['eigen_bound'],self.vt.q['eigen_bound'])
+        #cfl has h^-1 included
+        for k in range(self.vt.q['eigen_bound'].shape[-1]):
+            self.vt.q['eigen_bound'][:,k] *= self.vt.mesh.elementDiametersArray
+        #mwf debug
+        #print "Rusanov System \nh=%s \nu=%s \ncfl_0=%s \ncfl_1=%s \neigen_bound=%s " % (q[('u',0)],q[('u',1)],q[('cfl',0)],q[('cfl',1)],self.vt.q['eigen_bound'])
+        #TODO need an additional loop through j to get nondiagonal flux derivatives for Jacobian
+        for ci in range(self.nc):
+            if ('f',ci) in ebq:
+                cnumericalFlux.calculateInteriorNumericalAdvectiveFluxRusanovWithEigenvalueBound(self.safetyFactor,
+                                                                                                 self.mesh.interiorElementBoundariesArray,
+                                                                                                 self.mesh.elementBoundaryElementsArray,
+                                                                                                 self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                 ebq['n'],
+                                                                                                 ebq[('u_advectiveNumericalFlux',ci)],
+                                                                                                 ebq[('f_advectiveNumericalFlux',ci)],
+                                                                                                 self.vt.q['eigen_bound'],
+                                                                                                 ebq_global[('advectiveFlux',ci)])
+
+
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        Diffusion_LDG.calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe)
+        ####
+        #now Rusanov contr.
+        ####
+        self.vt.q['eigen_bound'].fill(0.0)
+        for ci in range(self.nc):
+            self.vt.q['eigen_bound']=numpy.maximum(numpy.absolute(q[('cfl',ci)]),self.vt.q['eigen_bound'],self.vt.q['eigen_bound'])
+        #cfl has h^-1 included
+        for k in range(self.vt.q['eigen_bound'].shape[-1]):
+            self.vt.q['eigen_bound'][:,k] *= self.vt.mesh.elementDiametersArray
+        #TODO need an additional loop through j to get nondiagonal flux derivatives for Jacobian
+        for ci in range(self.nc):
+            if ('f',ci) in ebqe:
+                cnumericalFlux.calculateExteriorNumericalAdvectiveFluxRusanovWithEigenvalueBound(self.safetyFactor,
+                                                                                                 self.mesh.exteriorElementBoundariesArray,
+                                                                                                 self.mesh.elementBoundaryElementsArray,
+                                                                                                 self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                                 self.isDOFBoundary[ci],
+                                                                                                 inflowFlag[ci],
+                                                                                                 ebqe['n'],
+                                                                                                 self.ebqe[('u',ci)],
+                                                                                                 self.ebqe[('f',ci)],
+                                                                                                 ebqe[('u',ci)],
+                                                                                                 ebqe[('f',ci)],
+                                                                                                 self.vt.q['eigen_bound'],
+                                                                                                 ebqe[('advectiveFlux',ci)])
+class HamiltonJacobi_DiagonalChengShu(NF_base):
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None,
+                 speedEvaluationType=0):
+        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions)
+        self.speedEvaluationType = int(speedEvaluationType)#1 -- use max, otherwise allow disc.
+        #self.outFlowOnly=True
+        for ci in range(self.nc):
+            #by default advection-diffusion
+            self.advectiveNumericalFlux[ci] = False
+            self.diffusiveNumericalFlux[ci] = False
+            self.HamiltonJacobiNumericalFlux[ci] = True
+
+    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
+        for ci in range(self.nc):
+            cnumericalFlux.calculateInteriorChengShuNumericalFlux(self.speedEvaluationType,
+                                                                  self.mesh.interiorElementBoundariesArray,
+                                                                  self.mesh.elementBoundaryElementsArray,
+                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                  ebq['n'],
+                                                                  ebq[('u',ci)],
+                                                                  ebq[('H',ci)],
+                                                                  ebq[('dH',ci,ci)],
+                                                                  q[('H',ci)],
+                                                                  q[('dH',ci,ci)],
+                                                                  ebq[('HamiltonJacobiFlux',ci)],
+                                                                  ebq[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                  ebq[('dHamiltonJacobiFlux_right',ci,ci)])
+
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
+        for ci in range(self.nc):
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+        for ci in range(self.nc):
+            for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
+                #print "bc--------------------",bci
+                self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
+                self.ebqe[('u',ci)][bci[1]]=ebqe[('u',ci)][bci[0]]
+        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
+        if self.vt.movingDomain:
+            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
+        for ci in range(self.nc):
+            cnumericalFlux.calculateExteriorLesaintRaviartNumericalFlux(self.speedEvaluationType,
+                                                                        self.mesh.exteriorElementBoundariesArray,
+                                                                        self.mesh.elementBoundaryElementsArray,
+                                                                        self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                        self.isDOFBoundary[ci],
+                                                                        inflowFlag[ci],
+                                                                        ebqe['n'],
+                                                                        self.ebqe[('u',ci)],
+                                                                        self.ebqe[('H',ci)],
+                                                                        self.ebqe[('dH',ci,ci)],
+                                                                        ebqe[('u',ci)],
+                                                                        ebqe[('H',ci)],
+                                                                        ebqe[('dH',ci,ci)],
+                                                                        ebqe[('HamiltonJacobiFlux',ci)],
+                                                                        ebqe[('dHamiltonJacobiFlux_left',ci,ci)])
+    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.hamiltonianIsImplicit[ci]:
+                cnumericalFlux.updateInteriorTwoSidedNumericalFluxJacobian(self.mesh.interiorElementBoundariesArray,
+                                                                           self.mesh.elementBoundaryElementsArray,
+                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                           ebq[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                           ebq[('dHamiltonJacobiFlux_right',ci,ci)],
+                                                                           ebq[('v',ci)],
+                                                                           fluxJacobian_hj[ci][ci])
+                #mwf debug
+                #import pdb
+                #pdb.set_trace()
+
+    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
+        for ci in range(self.nc):
+            if self.vt.timeIntegration.hamiltonianIsImplicit[ci]:
+                cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                            self.mesh.elementBoundaryElementsArray,
+                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                            inflowFlag[ci],
+                                                                            ebqe[('dHamiltonJacobiFlux_left',ci,ci)],
+                                                                            ebqe[('v',ci)],
+                                                                            fluxJacobian_exterior[ci][ci])
+
 class Stress_IIPG_exterior(NF_base):
     hasInterior=False
     def __init__(self,vt,getPointwiseBoundaryConditions,
@@ -3331,6 +5398,19 @@ class Stress_IIPG_exterior(NF_base):
                                                                  fluxJacobian_exterior[2][0],
                                                                  fluxJacobian_exterior[2][1],
                                                                  fluxJacobian_exterior[2][2])
+
+class Stress_SIPG_exterior(Stress_IIPG_exterior):
+    hasInterior=False
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None):
+        Stress_IIPG_exterior.__init__(self,vt,getPointwiseBoundaryConditions,
+                                      getAdvectiveFluxBoundaryConditions,
+                                      getDiffusiveFluxBoundaryConditions,getPeriodicBoundaryConditions)
+        self.includeBoundaryAdjoint=False
+        self.boundaryAdjoint_sigma=0.0
+        self.hasInterior=False
 
 class Richards_IIPG_exterior(NF_base):
     hasInterior=False
@@ -3442,6 +5522,24 @@ class Richards_IIPG_exterior(NF_base):
                                                                          ebqe[('v',0)],
                                                                          ebqe[('penalty')],
                                                                          fluxJacobian_exterior[0][0])
+
+class Richards_SIPG_exterior(Richards_IIPG_exterior):
+    hasInterior=False
+    def __init__(self,
+                 vt,
+                 getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions):
+        Richards_IIPG_exterior.__init__(self,
+                                        vt,
+                                        getPointwiseBoundaryConditions,
+                                        getAdvectiveFluxBoundaryConditions,
+                                        getDiffusiveFluxBoundaryConditions)
+        self.hasInterior=False
+        self.includeBoundaryAdjoint=True
+        self.boundaryAdjoint_sigma=1.0
+        self.penalty_constant = 100.0
+        self.penalty_power = 1.0
 
 # class Richards_IIPG_exterior(NF_base):
 #     hasInterior=False

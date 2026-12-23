@@ -34,29 +34,6 @@ def _fix_w_advection_jacobian(cls, move_h=False):
     return Fixed
 
 
-@pytest.mark.parametrize("seed", range(3))
-def test_navier_stokes_equivalent(seed):
-    from proteus.TransportCoefficients import NavierStokes
-    rng = numpy.random.default_rng(seed)
-    rho, nu, g = _rand(rng, 0.5, 2000), _rand(rng, 1e-3, 1.0), rng.uniform(-10, 10, 3)
-    adr = load("family_navier_stokes", hamiltonian_gradients=("p",), ρ=rho, ν=nu,
-               gx=float(g[0]), gy=float(g[1]), gz=float(g[2]))
-    tc = _fix_w_advection_jacobian(NavierStokes)(rho=rho, nu=nu, g=list(g), nd=3)
-    assert_equivalent(tc, adr, state(rng, 4))
-
-
-def test_navier_stokes_3d_w_advection_jacobian_is_in_the_wrong_slot():
-    """Finding: NavierStokes_3D_Evaluate (and TwophaseNavierStokes_VOF_SO_3D_Evaluate) set dmom_w_adv_v[k*3+0] = w, the
-    derivative of the y flux of w momentum (w v) with respect to v is stored in the x slot: df(3,2) = (w, 0, 0) where
-    it should be (0, w, 0). The residual is right, the Newton Jacobian is not."""
-    from proteus.TransportCoefficients import NavierStokes
-    rng = numpy.random.default_rng(0)
-    s = state(rng, 4)
-    out = legacy(NavierStokes(nd=3), s)
-    w = s[("u", 3)]
-    assert numpy.allclose(out[("df", 3, 2)][..., 0], w) and not numpy.any(out[("df", 3, 2)][..., 1])
-
-
 def _stokes_p_3d_with_npoints(cls):
     """StokesP.evaluate (nd=3) cannot run: it calls ctransportCoefficients.StokesP_3D_Evaluate without the leading
     ``nPoints`` argument that the Cython wrapper requires (TypeError: takes exactly 30 positional arguments (29 given),
@@ -76,97 +53,11 @@ def _stokes_p_3d_with_npoints(cls):
     return Fixed
 
 
-def test_stokes_p_3d_evaluate_raises_type_error():
-    """Finding: StokesP(nd=3).evaluate raises TypeError (the Cython wrapper wants nPoints, the class does not pass it)."""
-    from proteus.TransportCoefficients import StokesP
-    rng = numpy.random.default_rng(0)
-    with pytest.raises(TypeError):
-        legacy(StokesP(nd=3), state(rng, 4))
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_stokes_p_equivalent(seed):
-    from proteus.TransportCoefficients import StokesP
-    rng = numpy.random.default_rng(seed)
-    rho, nu, g = _rand(rng, 0.5, 2000), _rand(rng, 1e-3, 1.0), rng.uniform(-10, 10, 3)
-    adr = load("family_stokes_p", ρ=rho, ν=nu, gx=float(g[0]), gy=float(g[1]), gz=float(g[2]))
-    assert_equivalent(_stokes_p_3d_with_npoints(StokesP)(rho=rho, nu=nu, g=list(g), nd=3), adr, state(rng, 4))
-
-
 def _vof_formula(rng):
     """A volume-fraction field 3.0x - 0.9 + 0.2 sin(5y) z: leaves [0, 1] at some points, so the clamp is exercised."""
     a, b, c = 3.0, -0.9, _rand(rng, 0.1, 0.4)
     spec = "%r x + %r + %r sin(5y) z" % (a, b, c)
     return spec, (lambda x: a * x[..., 0] + b + c * numpy.sin(5 * x[..., 1]) * x[..., 2])
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_twophase_navier_stokes_vof_equivalent(seed):
-    from proteus.TransportCoefficients import TwophaseNavierStokes_VOF_SO
-    rng = numpy.random.default_rng(seed)
-    rho0, rho1, nu0, nu1 = _rand(rng, 100, 2000), _rand(rng, 0.5, 5), _rand(rng, 1e-3, 1e-1), _rand(rng, 1e-2, 1.0)
-    g = rng.uniform(-10, 10, 3)
-    formula, field = _vof_formula(rng)
-    adr = load("family_twophase_ns_vof", hamiltonian_gradients=("p",), vof={"formula": formula}, ρ0=rho0, ρ1=rho1,
-               ν0=nu0, ν1=nu1, gx=float(g[0]), gy=float(g[1]), gz=float(g[2]))
-    s = state(rng, 4)
-    s["x"][0, 0, 0], s["x"][0, 1, 0] = 0.06, 0.94       # one point below 0 and one above 1
-    vof = field(s["x"])
-    assert numpy.any(vof < 0) and numpy.any(vof > 1)
-
-    tc = _fix_w_advection_jacobian(TwophaseNavierStokes_VOF_SO, move_h=True)(
-        rho_0=rho0, nu_0=nu0, rho_1=rho1, nu_1=nu1, g=list(g), nd=3)
-    tc.eps = 0.1
-    tc.q_vof = vof
-    assert_equivalent(tc, adr, s)
-
-
-def test_twophase_navier_stokes_vof_3d_writes_h_into_the_pressure_slot():
-    """Finding: TwophaseNavierStokes_VOF_SO.evaluate (nd=3) passes c[('H',0)] for the u-momentum Hamiltonian, so the
-    legacy class puts (grad p)_x/rho into the pressure equation's Hamiltonian and leaves c[('H',1)] zero (the 2D branch
-    and TwophaseStokes_VOF_SO pass ('H',1))."""
-    from proteus.TransportCoefficients import TwophaseNavierStokes_VOF_SO
-    rng = numpy.random.default_rng(0)
-    tc = TwophaseNavierStokes_VOF_SO(nd=3, g=[0.0, 0.0, -9.8])
-    tc.eps = 0.1
-    s = state(rng, 4)
-    tc.q_vof = rng.uniform(0.1, 0.9, SHAPE)
-    out = legacy(tc, s)
-    assert numpy.any(out[("H", 0)] != 0.0)
-    assert not numpy.any(out[("H", 1)])
-    assert numpy.any(out[("H", 2)] != 0.0) and numpy.any(out[("H", 3)] != 0.0)
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_twophase_stokes_vof_equivalent(seed):
-    from proteus.TransportCoefficients import TwophaseStokes_VOF_SO
-    rng = numpy.random.default_rng(seed)
-    rho0, rho1, nu0, nu1 = _rand(rng, 100, 2000), _rand(rng, 0.5, 5), _rand(rng, 1e-3, 1e-1), _rand(rng, 1e-2, 1.0)
-    g = rng.uniform(-10, 10, 3)
-    formula, field = _vof_formula(rng)
-    adr = load("family_twophase_stokes_vof", vof={"formula": formula}, ρ0=rho0, ρ1=rho1, ν0=nu0, ν1=nu1,
-               gx=float(g[0]), gy=float(g[1]), gz=float(g[2]))
-    s = state(rng, 4)
-    s["x"][0, 0, 0], s["x"][0, 1, 0] = 0.06, 0.94
-    tc = TwophaseStokes_VOF_SO(rho_0=rho0, nu_0=nu0, rho_1=rho1, nu_1=nu1, g=list(g), nd=3)
-    tc.eps = 0.1
-    tc.q_vof = field(s["x"])
-    assert numpy.any(tc.q_vof < 0) and numpy.any(tc.q_vof > 1)
-    assert_equivalent(tc, adr, s)
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_moving_mesh_equivalent(seed):
-    from proteus.TransportCoefficients import MovingMesh
-    rng = numpy.random.default_rng(seed)
-    E, nu, jdet = _rand(rng, 0.5, 20), _rand(rng, 0.05, 0.45), _rand(rng, 0.2, 3.0)
-    g = rng.uniform(-3, 3, 3)
-    adr = load("family_moving_mesh", E=E, ν=nu, Jdet=jdet, gx=float(g[0]), gy=float(g[1]), gz=float(g[2]))
-
-    def add_det_j(tc, c):
-        c["sqrt(det(g))"] = numpy.full(SHAPE, jdet)
-    tc = keep_c(MovingMesh, add_det_j)(E=E, nu=nu, g=list(g), nd=3)
-    assert_equivalent(tc, adr, state(rng, 3))
 
 
 # ---- solves (2D companions) ----

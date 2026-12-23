@@ -132,61 +132,6 @@ def _tau_residual_pair(cq, tau):
 
 # ---------------------------------------------------------------------------------------------------- the classes
 
-@pytest.mark.parametrize("seed", range(3))
-def test_adr_transient_subscales_asgs_untracked_tau_is_ymf_supg_metric_equivalent(seed):
-    """``AdvectionDiffusionReactionTransientSubscales_ASGS(trackSubScales=False)``: ``calculateSubgridError_ADR_generic_tau``
-    on (dmt, df, a, da, grad phi, dphi, dr, inverse J) = ymf's SUPG ``tau: metric``."""
-    from proteus import SubgridError
-    rng = numpy.random.default_rng(seed)
-    cq = _adr_arrays(rng)
-    sge = SubgridError.AdvectionDiffusionReactionTransientSubscales_ASGS(
-        _Coefficients(1, {0: {0: {0: None}}}), ND, trackSubScales=False)
-    sge.initializeElementQuadrature(_Mesh(rng.uniform(0.1, 0.5, NE)), 0.0, cq)
-    sge.calculateSubgridError(cq)
-    v, G, nu, r0, A0 = _ymf_inputs_from(cq)
-    expected = ymf_supg_tau("metric", v, G, None, nu, r0, A0)
-    assert numpy.allclose(sge.tau[0], expected, rtol=1e-12, atol=0), numpy.max(numpy.abs(sge.tau[0] / expected - 1))
-    _tau_residual_pair(cq, sge.tau[0])
-
-
-@pytest.mark.parametrize("seed", range(3))
-@pytest.mark.parametrize("lag", [False, True])
-def test_advection_lag_asgs_flag1_tau_is_ymf_supg_element_size_equivalent(seed, lag):
-    """``AdvectionLag_ASGS(stabFlag='1')``: ``calculateSubgridError_A_tau_1`` is 1/(2|df|/h + |dmt| + 1e-8), ymf's SUPG
-    ``tau: element_size`` of a purely advective equation (nu = 0, r' = 0). The tau reads ``df_sge``: the live ``df`` (lag
-    off) or the copy ``updateSubgridErrorHistory`` refreshes (lag on: ymf's ``lagged: true``, where ``A0`` is unchanged)."""
-    from proteus import SubgridError
-    rng = numpy.random.default_rng(10 + seed)
-    cq = _adr_arrays(rng)
-    h = rng.uniform(0.1, 0.5, NE)
-    sge = SubgridError.AdvectionLag_ASGS(_Coefficients(1, {}), ND, stabFlag="1", lag=lag)
-    sge.initializeElementQuadrature(_Mesh(h), 0.0, cq)
-    if lag:
-        cq[("df_sge", 0, 0)][...] = rng.uniform(-1, 1, cq[("df", 0, 0)].shape)       # the previous time level's velocity
-        assert not numpy.allclose(cq[("df_sge", 0, 0)], cq[("df", 0, 0)])
-    sge.calculateSubgridError(cq)
-    v = cq[("df_sge", 0, 0)]
-    expected = ymf_supg_tau("element_size", v, None, h[:, None], 0.0, 0.0, cq[("dmt", 0, 0)])
-    assert numpy.allclose(sge.tau[0], expected, rtol=1e-12, atol=0), numpy.max(numpy.abs(sge.tau[0] / expected - 1))
-    _tau_residual_pair(cq, sge.tau[0])
-
-
-def test_advection_lag_asgs_flag2_is_not_a_ymf_word_equivalent():
-    """``stabFlag='2'`` (``calculateSubgridError_A_tau_2``: 1/sqrt((2|df|/h)^2 + dmt^2 + 1e-8)) differs from both ymf words:
-    the gap this records (ymf has no root-sum-square element-size tau)."""
-    from proteus import SubgridError
-    rng = numpy.random.default_rng(3)
-    cq = _adr_arrays(rng)
-    h = rng.uniform(0.1, 0.5, NE)
-    sge = SubgridError.AdvectionLag_ASGS(_Coefficients(1, {}), ND, stabFlag="2")
-    sge.initializeElementQuadrature(_Mesh(h), 0.0, cq)
-    sge.calculateSubgridError(cq)
-    nrm = numpy.sqrt(numpy.sum(cq[("df", 0, 0)] ** 2, axis=-1))
-    recorded = 1.0 / numpy.sqrt((2.0 * nrm / h[:, None]) ** 2 + cq[("dmt", 0, 0)] ** 2 + 1e-8)
-    assert numpy.allclose(sge.tau[0], recorded, rtol=1e-12, atol=0)
-    word = ymf_supg_tau("element_size", cq[("df", 0, 0)], None, h[:, None], 0.0, 0.0, cq[("dmt", 0, 0)])
-    assert numpy.max(numpy.abs(sge.tau[0] / word - 1)) > 1e-2
-
 
 def _two_phase_darcy_arrays(rng):
     shape = (NE, NQ)

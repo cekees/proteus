@@ -76,9 +76,20 @@
 # Its `gap` rows are the decks where an owner is known not to be restored (C14 note, section 3).
 #
 # family  module  class  category
+SC ShockCapturing Eikonal_SC unmeasured
+SC ShockCapturing HamiltonJacobiJaffre_SC unmeasured
 SC ShockCapturing HamiltonJacobi_SC state
+SC ShockCapturing JaffreGradU_SC unmeasured
+SC ShockCapturing NavierStokes_SC unmeasured
+SC ShockCapturing NavierStokes_SC_opt unmeasured
+SC ShockCapturing ResGradDelayLag_SC unmeasured
+SC ShockCapturing ResGradFFDarcyDelayLag_SC unmeasured
+SC ShockCapturing ResGradFFDarcy_SC unmeasured
+SC ShockCapturing ResGradJuanes_SC unmeasured
+SC ShockCapturing ResGradQuadDelayLag_SC unmeasured
 SC ShockCapturing ResGradQuad_SC state
 SC ShockCapturing ResGrad_SC state
+SC ShockCapturing ScalarAdvection_SC unmeasured
 SC kernels.Dissipation ShockCapturing state
 SC kernels.Kappa ShockCapturing state
 SC kernels.NCLS ShockCapturing state
@@ -92,15 +103,23 @@ SC kernels.TADR ShockCapturing state
 SC kernels.VOF ShockCapturing state
 SC kernels.VOF3P ShockCapturing state
 SC kernels.VOS3P ShockCapturing state
+SG SubgridError AdvectionDiffusionReactionHaukeSangalliInterpolantWithTransientSubScales_ASGS unmeasured
+SG SubgridError AdvectionDiffusionReactionHaukeSangalliInterpolant_ASGS unmeasured
 SG SubgridError AdvectionDiffusionReaction_ASGS state
 SG SubgridError Advection_ASGS unmeasured
+SG SubgridError DarcyFC_ASGS unmeasured
+SG SubgridError FFDarcyFC_ASGS unmeasured
 SG SubgridError HamiltonJacobiDiffusionReaction_ASGS state
 SG SubgridError HamiltonJacobi_ASGS state
 SG SubgridError HamiltonJacobi_ASGS_opt state
 SG SubgridError NavierStokesASGS_velocity_pressure unmeasured
+SG SubgridError NavierStokesTransientSubScalesASGS_velocity_pressure unmeasured
+SG SubgridError NavierStokesWithBodyForceASGS_velocity_pressure unmeasured
 SG SubgridError ShallowWater_CFL unmeasured
 SG SubgridError StokesASGS_velocity unmeasured
 SG SubgridError StokesASGS_velocity_pressure unmeasured
+SG SubgridError StokesStabilization_1 unmeasured
+SG SubgridError TwophaseStokes_LS_FC_ASGS unmeasured
 SG kernels.Dissipation SubgridError unmeasured
 SG kernels.Kappa SubgridError unmeasured
 SG kernels.NCLS SubgridError unmeasured

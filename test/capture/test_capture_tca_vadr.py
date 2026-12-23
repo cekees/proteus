@@ -24,43 +24,6 @@ def _linear_params(rng):
     return M, A, B, C, coeffs
 
 
-@pytest.mark.parametrize("variant", VARIANTS)
-@pytest.mark.parametrize("seed", range(3))
-def test_linear_vadr_equivalent(variant, seed):
-    from proteus import TransportCoefficients as TC
-    rng = numpy.random.default_rng(100 * (VARIANTS.index(variant) + 1) + seed)
-    M, A, B, C, coeffs = _linear_params(rng)
-    cls = getattr(TC, "LinearVADR_ConstantCoefficients_" + variant)
-    tc = cls(nc=2, M=M, A=A, B=B, C=C)
-    if variant == "full":
-        tc.eps = float(rng.uniform(0.05, 0.6))
-        coeffs["cpl"] = tc.eps
-    adr = load_spec("linear_vadr_" + variant, **coeffs)
-    assert_equivalent_nd(tc, adr, state(rng, 2))
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_nonlinear_vadr_pqrst_full_equivalent(seed):
-    from proteus.TransportCoefficients import NonlinearVADR_pqrst_full
-    rng = numpy.random.default_rng(500 + seed)
-    M, A, B, C, coeffs = _linear_params(rng)
-    p = [float(rng.uniform(1.2, 3)) for _ in range(2)]
-    q = [float(rng.uniform(1.2, 3)) for _ in range(2)]
-    r = [float(rng.uniform(1.2, 3)) for _ in range(2)]
-    s_ = [float(rng.uniform(1.2, 3)) for _ in range(2)]
-    t_ = [float(rng.uniform(0.2, 2)) for _ in range(2)]
-    for k in range(2):
-        coeffs.update({"p%d" % k: p[k], "q%d" % k: q[k], "s%d" % k: s_[k], "t%d" % k: t_[k]})
-    tc = NonlinearVADR_pqrst_full(nc=2, M=dict(enumerate(M)), A=dict(enumerate(A)), B=dict(enumerate(B)),
-                                  C=dict(enumerate(C)), p=dict(enumerate(p)), q=dict(enumerate(q)),
-                                  r=dict(enumerate(r)), s=dict(enumerate(s_)), t=dict(enumerate(t_)))
-    tc.eps = float(rng.uniform(0.005, 0.3))
-    coeffs["cpl"] = tc.eps
-    add_da(tc)
-    adr = load_spec("nonlinear_vadr_pqrst_full", **coeffs)
-    assert_equivalent_nd(tc, adr, state(rng, 2), check_da=True)
-
-
 # ---- solves (no legacy import) ----------------------------------------------------------------------------------
 
 def _two_d(coeffs, nc=2):

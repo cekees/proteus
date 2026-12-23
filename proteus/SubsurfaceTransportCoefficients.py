@@ -367,6 +367,242 @@ class SinglePhaseDarcyCoefficients(TC_base):
 #             c[('visPerm',0)]=c[('a',0,0)][:,:,0,0]
 
 from proteus import cfemIntegrals
+########################################
+#Immiscible two-phase flow
+########################################
+class TwophaseDarcyFlow_base(TC_base):
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_vol_frac,generateSplineTables
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_vol_frac = staticmethod(twophaseDarcy_vol_frac)
+    generateSplineTables = staticmethod(generateSplineTables)
+    """base class for two-phase flow implementations 
+
+    holds information for:
+
+      * fluid properties
+      * eos model tag
+      * psk model tag
+      * material heterogeneity information (number of types, lookup arrays)
+
+    default fluids are water and air assumed to be incompressible
+
+    """
+    default_density_w_parameters = {'model':'Exponential',
+                                    'nParameters':3,
+                                    'rho_0':998.2,#Water kg/m^3
+                                    'psi_0':0.0,
+                                    'beta':0.0}
+    default_density_n_parameters = {'model':'Exponential',
+                                    'nParameters':3,
+                                    'rho_0':1.205,#Air   kg/m^3
+                                    'psi_0':0.0,
+                                    'beta':0.0}
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=default_density_w_parameters,
+                 density_n_parameters=default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 diagonal_conductivity=True,
+                 nPSKsplineKnots=None): #otherwise Full
+        self.nd = nd
+        self.g  = dimensionless_gravity
+        ##fluid properties
+        #normalized density terms
+        self.rhon = density_n/density_w
+        self.rhow = density_w/density_w
+        self.b  = density_n/density_w
+        #normalized viscosities
+        self.muw= viscosity_w/viscosity_w
+        self.mun= viscosity_n/viscosity_w
+        #density eos options
+        self.density_types={'Exponential':1,
+                            'IdealGas':2}
+        self.density_w_model = density_w_parameters['model']
+        self.density_n_model = density_n_parameters['model']
+        assert self.density_w_model in self.density_types
+        assert self.density_n_model in self.density_types
+        self.density_w_parameters = density_w_parameters
+        self.density_n_parameters = density_n_parameters
+        for params,rwork in zip([self.density_w_parameters,self.density_n_parameters],
+                                ['rwork_density_w','rwork_density_n']):
+            if params is not None:
+                if params['model'] == 'Exponential':
+                    setattr(self,rwork,numpy.array([params['rho_0']/params['rho_0'],#normalize by phase density
+                                                    params['psi_0'],
+                                                    params['beta']],dtype='d'))
+                elif params['model'] == 'IdealGas':
+                    setattr(self,rwork,numpy.array([params['T'],
+                                                    params['W']/params['rho_0'],#normalize by phase density
+                                                    params['R'],
+                                                    params['headToPressure'],
+                                                    params['rho_0']/params['rho_0'],#normalize by phase density
+                                                    params['psi_0']],dtype='d'))
+                else:
+                    assert False, 'TwophaseDarcy_base density params= %s not found ' % params
+        #
+
+        ##psk relations and heterogeneity
+        self.psk_model=psk_model
+        self.psk_types={'simp':0,
+                        'VGM':1,
+                        'VGB':2,
+                        'BCM':3,
+                        'BCB':4,
+                        'PSKspline':5}
+        self.psk_tolerances={'default':{'eps_small':1.0e-16},
+                             'VGM':{'eps_small':1.0e-16,'ns_del':1.0e-8}}
+        for psk_model_id in self.psk_types:
+            if psk_model_id not in self.psk_tolerances:
+                self.psk_tolerances[psk_model_id] = self.psk_tolerances['default']
+        self.nPskTolerances=1
+        assert(self.psk_model in list(self.psk_types.keys()))
+        self.nMaterialTypes = nMaterialTypes
+        #psk rwork array lengths
+        self.nPSKsplineKnots = nPSKsplineKnots
+        self.iwork_psk = numpy.zeros((2,),'i')
+        if self.psk_model == 'simp':
+            self.nPskParams=2
+        elif self.psk_model in ['VGM','VGB']:
+            self.nPskParams=4
+            if self.psk_model == 'VGM':
+                self.nPskTolerances=2
+        elif self.psk_model in ['BCM','BCB']:
+            self.nPskParams=4
+        elif self.psk_model in ['PSKspline']:
+            assert self.nPSKsplineKnots is not None
+            self.nPskParams=self.nPSKsplineKnots*4
+            self.iwork_psk[0] = self.nPSKsplineKnots
+            self.iwork_psk[1] = self.nPskParams
+
+        self.rwork_psk = None
+        self.rwork_psk_tolerances = numpy.zeros((self.nPskTolerances,),'d')
+        for i,tol in enumerate(self.psk_tolerances[self.psk_model].values()):
+            self.rwork_psk_tolerances[i] = tol
+
+        self.diagonal_conductivity=diagonal_conductivity
+        self.q = {}; self.ebqe = {}; self.ebq = {}; self.ebq_global={}; self.ip = {}
+    def initializeMesh(self,mesh):
+        self.elementMaterialTypes,self.exteriorElementBoundaryTypes,self.elementBoundaryTypes = BlockHeterogeneousCoefficients(mesh).initializeMaterialTypes()
+        self.mesh = mesh #for debugging
+    def initializeElementQuadrature(self,t,cq):
+        self.materialTypes_q = self.elementMaterialTypes
+        self.q_shape = cq[('u',0)].shape
+        #
+        cq['psi_n'] = numpy.zeros(cq[('u',0)].shape,'d')
+        cq[('dpsi_n',0)] = numpy.zeros(cq[('u',0)].shape,'d')
+        cq[('dpsi_n',1)] = numpy.zeros(cq[('u',0)].shape,'d')
+        #for visualization
+        cq['Ks'] = numpy.zeros(self.q_shape,'d')
+        for k in range(self.q_shape[1]):
+            cq['Ks'][:,k] = self.Ksw_types[self.elementMaterialTypes,0]
+        for ci in range(2):
+            self.q[('vol_frac',ci)] = numpy.zeros(self.q_shape,'d')
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        self.materialTypes_ebq = numpy.zeros(cebq[('u',0)].shape[0:2],'i')
+        self.ebq_shape = cebq[('u',0)].shape
+        for ebN_local in range(self.ebq_shape[1]):
+            self.materialTypes_ebq[:,ebN_local] = self.elementMaterialTypes
+        cebq['psi_n'] = numpy.zeros(cebq[('u',0)].shape,'d')
+        cebq[('dpsi_n',0)] = numpy.zeros(cebq[('u',0)].shape,'d')
+        cebq[('dpsi_n',1)] = numpy.zeros(cebq[('u',0)].shape,'d')
+        for ci in range(2):
+            self.ebq[('vol_frac',ci)] = numpy.zeros(self.ebq_shape,'d')
+        if ('u',0) in cebq_global:
+            cebq_global['psi_n'] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+            cebq_global[('dpsi_n',0)] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+            cebq_global[('dpsi_n',1)] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+            for ci in range(2):
+                self.ebq_global[('vol_frac',ci)] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        self.materialTypes_ebqe = self.exteriorElementBoundaryTypes
+        self.ebqe_shape = cebqe[('u',0)].shape
+        #
+        cebqe['psi_n'] = numpy.zeros(cebqe[('u',0)].shape,'d')
+        cebqe[('dpsi_n',0)] = numpy.zeros(cebqe[('u',0)].shape,'d')
+        cebqe[('dpsi_n',1)] = numpy.zeros(cebqe[('u',0)].shape,'d')
+        for ci in range(2):
+            self.ebqe[('vol_frac',ci)] = numpy.zeros(self.ebqe_shape,'d')
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        self.materialTypes_ip = self.elementMaterialTypes
+        self.ip_shape = cip[('u',0)].shape
+        #
+        cip['psi_n'] = numpy.zeros(cip[('u',0)].shape,'d')
+        cip[('dpsi_n',0)] = numpy.zeros(cip[('u',0)].shape,'d')
+        cip[('dpsi_n',1)] = numpy.zeros(cip[('u',0)].shape,'d')
+        for ci in range(2):
+            self.ip[('vol_frac',ci)] = numpy.zeros(self.ip_shape,'d')
+    def setMaterialTypes(self,
+                         Ksw_types=[1.0],
+                         omega_types  = [0.4],
+                         Sw_max_types = [1.0],
+                         Sw_min_types = [0.0],
+                         bc_lambda_types = None,
+                         bc_pd_types = None,
+                         vg_alpha_types = None,
+                         vg_m_types = None,
+                         psk_spline_types = None):
+        self.nMaterialTypes=len(omega_types)
+        self.omega_types= omega_types
+        if self.psk_model == 'simp':
+            assert self.nPskParams == 2
+            self.rwork_psk = numpy.zeros((self.nMaterialTypes,self.nPskParams),'d')
+            for Sw_min,Sw_max,i in zip(Sw_min_types,Sw_max_types,list(range(self.nMaterialTypes))):
+                self.rwork_psk[i,0] = Sw_min
+                self.rwork_psk[i,1] = Sw_max
+        elif self.psk_model in ['VGM','VGB']:
+            assert(vg_alpha_types is not None and vg_m_types  is not None)
+            assert self.nPskParams == 4
+            self.rwork_psk = numpy.zeros((self.nMaterialTypes,self.nPskParams),'d')
+            for Sw_min,Sw_max,vg_alpha,vg_m,i in zip(Sw_min_types,Sw_max_types,vg_alpha_types,vg_m_types,list(range(self.nMaterialTypes))):
+                self.rwork_psk[i,0] = Sw_min
+                self.rwork_psk[i,1] = Sw_max
+                self.rwork_psk[i,2] = vg_alpha
+                self.rwork_psk[i,3] = vg_m
+        elif self.psk_model in ['BCM','BCB']:
+            assert(bc_lambda_types is not None and bc_lambda_types  is not None)
+            assert self.nPskParams == 4
+            self.rwork_psk = numpy.zeros((self.nMaterialTypes,self.nPskParams),'d')
+            for Sw_min,Sw_max,bc_pd,bc_lambda,i in zip(Sw_min_types,Sw_max_types,bc_pd_types,bc_lambda_types,list(range(self.nMaterialTypes))):
+                self.rwork_psk[i,0] = Sw_min
+                self.rwork_psk[i,1] = Sw_max
+                self.rwork_psk[i,2] = bc_pd
+                self.rwork_psk[i,3] = bc_lambda
+        elif self.psk_model in ['PSKspline']:
+            assert psk_spline_types is not None
+            self.rwork_psk = psk_spline_types
+            assert self.rwork_psk.shape[0] == self.nMaterialTypes*self.nPskParams
+
+        #try to allow some flexibility in input of permeability/conductivity tensor
+        #keep track of input for debugging now
+        self.Ksw_types_in = Ksw_types
+        if self.diagonal_conductivity:
+            assert len(Ksw_types.shape) in [1,2], "if diagonal conductivity true then Ksw_types scalar or vector of diagonal entries"
+            #allow scalar input Ks
+            if len(Ksw_types.shape)==1:
+                self.Ksw_types = numpy.zeros((self.nMaterialTypes,self.nd),'d')
+                for I in range(self.nd):
+                    self.Ksw_types[:,I] = Ksw_types
+            else:
+                self.Ksw_types = Ksw_types
+        else: #full
+            assert len(Ksw_types.shape) in [1,2], "if full tensor conductivity true then Ksw_types scalar or or 'flattened' row-major representation of entries"
+            if len(Ksw_types.shape)==1:
+                self.Ksw_types = numpy.zeros((self.nMaterialTypes,self.nd**2),'d')
+                for I in range(self.nd):
+                    self.Ksw_types[:,I*self.nd+I] = Ksw_types
+            else:
+                assert Ksw_types.shape[1] == self.nd**2
+                self.Ksw_types = Ksw_types
+        #not the best place for this
+        self.rwork_psk_tolerances = numpy.zeros((self.nPskTolerances,),'d')
+        for i,tol in enumerate(self.psk_tolerances[self.psk_model].values()):
+            self.rwork_psk_tolerances[i] = tol
 #         #mwf do some debugging
 #         assert self.elementMaterialTypes.max() < self.nMaterialTypes
 #         assert self.elementMaterialTypes.min() == 0
@@ -376,7 +612,3281 @@ from proteus import cfemIntegrals
 #         assert self.elementBoundaryTypes.min() == 0
     #
 
+class TwophaseDarcy_fc(TwophaseDarcyFlow_base):
+    r"""continuity equation for each phase
+
+    .. math::
+
+        \pd{m_w}{t} - \deld (\ten{a}_w \grad \phi_w) + r_w = 0
+        \pd{m_n}{t} - \deld (\ten{a}_n \grad \phi_n) + r_n = 0
+
+    """
+    # (normalized) mass for each phase
+
+    # .. math::
+
+    #     m_i = \theta_i \rho_i,  i=w,n
+
+    #     \theta_i = \theta_s S_i
+
+    #     \rho_i   = \varrho_i/\varrho_{i,0}, i=w,n
+
+    # where :math:`S_i` is the saturation for each phase,
+    # :math:`\varrho_{i}` is the density and :math:`\varrho_{i,0}` is a
+    # reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #     \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+    #     \ten{a}_i = \rho_i k_{r,i}/\hat{\mu}_i \ten{K}_s
+
+    # and the potentials are defined as
+
+    # .. math::
+
+    #     \phi_{w}  = \psi_{w} - \rho_w \vec g\cdot \vec x
+    #     \phi_{n}  = \psi_{n} - b \rho_n \vec g\cdot \vec x
+
+    # where
+
+    # .. math::
+
+    #     \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #     b        = \varrho_{n,0}/\varrho_{w,0}
+    #     \hat{mu}_{i} = \mu_i/\mu_{w}
+
+    # for the pressure of each phase, :math:`p_i`, and we have the
+    # capillary pressure relation
+
+    # .. math::
+
+    #     \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #     r_i = r_i(\vec x,t)
+
+    # slight compressibility assumed in spatial gradients
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_fc_sd_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_fc_sd_het_matType = staticmethod(twophaseDarcy_fc_sd_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 diagonal_conductivity=True,
+                 spatialCompressibilityFlag=0,
+                 nPSKsplineKnots=None):#0, slight compressibility, full compressibility otherwise
+        TwophaseDarcyFlow_base.__init__(self,
+                                        nd=nd,
+                                        dimensionless_gravity=dimensionless_gravity,
+                                        density_w=density_w,
+                                        density_n=density_n,
+                                        viscosity_w=viscosity_w,
+                                        viscosity_n=viscosity_n,
+                                        density_w_parameters=density_w_parameters,
+                                        density_n_parameters=density_n_parameters,
+                                        psk_model=psk_model,
+                                        nMaterialTypes=nMaterialTypes,
+                                        diagonal_conductivity=diagonal_conductivity,
+                                        nPSKsplineKnots=nPSKsplineKnots)
+
+        nc=2
+        variableNames=['s_w','psi_w']
+        mass = {0:{0:'linear',1:'nonlinear'},
+                1:{0:'nonlinear',1:'nonlinear'}}
+        advection = {}
+        #advection = {0:{0:'nonlinear',1:'nonlinear'},
+        #             1:{0:'nonlinear',1:'nonlinear'}} #don't need 1:nonlinear if using slight compressibility
+        hamiltonian={}
+        potential = {0:{1:'nonlinear',#actually this is just linear if we use slight compressibility
+                        0:'nonlinear'},#don't really need saturation dependence for potential
+                     1:{0:'nonlinear',
+                        1:'nonlinear'}}
+        diffusion = {0:{0:{0:'nonlinear',
+                           1:'nonlinear'}},
+                     1:{1:{0:'nonlinear',
+                           1:'nonlinear'}}}
+        reaction = {0:{0:'linear'},
+                    1:{1:'linear'}}
+
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i')),
+                                      (1,1):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i')),
+                                      (1,1):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+
+        self.spatialCompressibilityFlag = spatialCompressibilityFlag
+    def evaluate(self,t,c):
+        if c[('u',0)].shape == self.q_shape:
+            materialTypes = self.materialTypes_q
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ebqe_shape:
+            materialTypes = self.materialTypes_ebqe
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ip_shape:
+            materialTypes = self.materialTypes_ip
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ebq_shape:
+            materialTypes = self.materialTypes_ebq
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        else:
+            assert False, "no materialType found to match c[('u',0)].shape= %s " % c[('u',0)].shape
+        assert self.rwork_psk is not None
+        assert self.iwork_psk is not None
+        #mwf do some debugging
+        assert materialTypes.max() < self.nMaterialTypes
+        assert materialTypes.min() == 0
+
+
+        self.twophaseDarcy_fc_sd_het_matType(self.psk_types[self.psk_model],
+                                             self.density_types[self.density_w_model],
+                                             self.density_types[self.density_n_model],
+                                             self.sdInfo[(0,0)][0],
+                                             self.sdInfo[(0,0)][1],
+                                             materialTypes,
+                                             self.muw,
+                                             self.mun,
+                                             self.omega_types,
+                                             self.Ksw_types,
+                                             self.b,
+                                             self.rwork_psk,self.iwork_psk,
+                                             self.rwork_psk_tolerances,
+                                             self.rwork_density_w,
+                                             self.rwork_density_n,
+                                             self.g[:self.nd],#todo get consistent on dimension setting
+                                             c['x'],
+                                             c[('u',0)],
+                                             c[('u',1)],
+                                             c[('m',0)],
+                                             c[('dm',0,0)],
+                                             c[('dm',0,1)],
+                                             c[('m',1)],
+                                             c[('dm',1,0)],
+                                             c[('dm',1,1)],
+                                             c['psi_n'],
+                                             c[('dpsi_n',0)],
+                                             c[('dpsi_n',1)],
+                                             c[('phi',0)],
+                                             c[('dphi',0,1)],
+                                             c[('phi',1)],
+                                             c[('dphi',1,1)],
+                                             c[('dphi',1,0)],
+                                             c[('a',0,0)],
+                                             c[('da',0,0,0)],
+                                             c[('da',0,0,1)],
+                                             c[('a',1,1)],
+                                             c[('da',1,1,0)],
+                                             c[('da',1,1,1)])
+
+        #mwf hack, need to put this in?
+        c[('dphi',0,0)].fill(0.0)
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    c[('u',0)],
+                                    vol_frac_w,
+                                    vol_frac_n)
+
+        #mwf debug
+        if (numpy.isnan(c[('da',0,0,0)]).any() or
+            numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('da',1,1,0)]).any() or
+            numpy.isnan(c[('a',1,1)]).any() or
+            numpy.isnan(c[('u',0)]).any() or
+            numpy.isnan(c[('m',0)]).any() or
+            numpy.isnan(c[('dm',0,0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
 #
+
+class FullyCoupledMualemVanGenuchten(TwophaseDarcy_fc):
+    """Formulation using phase continuity equations and Van-Genuchten
+    Mualem psk relations
+
+    Basically a convenience wrapper for fully coupled approximation
+    with volume-fraction based inputs as in Richards' equation
+    formulations
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 density_w_params,
+                 density_n_params,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 use_spline = False,
+                 nPSKsplineKnots=None):
+        self.use_spline = use_spline
+        psk_model = 'VGM'
+        if self.use_spline:
+            assert nPSKsplineKnots is not None
+            psk_model = 'PSKspline'
+        TwophaseDarcy_fc.__init__(self,
+                                  nd=nd,
+                                  dimensionless_gravity=dimensionless_gravity,
+                                  density_w=density_w,
+                                  density_n=density_n,
+                                  viscosity_w=viscosity_w,
+                                  viscosity_n=viscosity_n,
+                                  density_w_parameters=density_w_params,
+                                  density_n_parameters=density_n_params,
+                                  psk_model=psk_model,
+                                  nMaterialTypes=len(thetaR_types),
+                                  diagonal_conductivity=diagonal_conductivity,
+                                  nPSKsplineKnots=nPSKsplineKnots)
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        if self.use_spline:
+            self.splineTableWork = numpy.zeros((self.nPskParams*self.nMaterialTypes),'d')
+            pskCalcFlag = 0 #formulation is f(Sw)
+            rwork_tmp = numpy.zeros((4,),'d')
+            rwork_tol_tmp = numpy.zeros((2,),'d')
+            rwork_tol_tmp[0] = max(vgm_small_eps,1.0e-5); rwork_tol_tmp[1] = vgm_ns_del
+            plot_splines = False
+            if plot_splines:
+                #mwf debug
+                import pdb
+                import matplotlib
+                from matplotlib import pylab
+
+            for i in range(self.nMaterialTypes):
+                sw_domain = numpy.zeros((self.nPSKsplineKnots,),'d')
+                sw_domain[1:-1] = numpy.linspace(Sw_min_types[i],Sw_max_types[i],num=self.nPSKsplineKnots-2)
+                sw_domain[0] = 0.99*Sw_min_types[i]; sw_domain[-1] = 1.01*Sw_max_types[i]
+                materialOffset = i*self.nPskParams
+                rwork_tmp[0] = Sw_min_types[i]; rwork_tmp[1]  = Sw_max_types[i];
+                rwork_tmp[2] = vgm_alpha_types[i]; rwork_tmp[3]= vgm_m_types[i]
+                self.generateSplineTables(self.psk_types['VGM'],
+                                          materialOffset,
+                                          pskCalcFlag,
+                                          sw_domain,
+                                          rwork_tmp,
+                                          self.iwork_psk,
+                                          rwork_tol_tmp,
+                                          self.splineTableWork)
+
+                #mwf debug
+                if plot_splines:
+                    pdb.set_trace()
+                    pylab.figure(1); pylab.plot(self.splineTableWork[materialOffset:materialOffset+self.nPSKsplineKnots],
+                                                self.splineTableWork[materialOffset+self.nPSKsplineKnots:materialOffset+2*self.nPSKsplineKnots],'b--')
+                    pylab.figure(2); pylab.plot(self.splineTableWork[materialOffset:materialOffset+self.nPSKsplineKnots],
+                                                self.splineTableWork[materialOffset+2*self.nPSKsplineKnots:materialOffset+3*self.nPSKsplineKnots],'r--')
+                    pylab.figure(2); pylab.plot(self.splineTableWork[materialOffset:materialOffset+self.nPSKsplineKnots],
+                                                self.splineTableWork[materialOffset+3*self.nPSKsplineKnots:materialOffset+4*self.nPSKsplineKnots],'g--')
+                    pylab.show()
+            #
+            self.setMaterialTypes(Ksw_types=Ksw_types,
+                                  omega_types=thetaS_types,
+                                  Sw_max_types=Sw_max_types,
+                                  Sw_min_types=Sw_min_types,
+                                  psk_spline_types=self.splineTableWork)
+
+
+        else:
+            self.setMaterialTypes(Ksw_types=Ksw_types,
+                                  omega_types=thetaS_types,
+                                  Sw_max_types=Sw_max_types,
+                                  Sw_min_types=Sw_min_types,
+                                  vg_alpha_types=vgm_alpha_types,
+                                  vg_m_types=vgm_m_types)
+
+
+class FullyCoupledSimplePSKs(TwophaseDarcy_fc):
+    """Formulation using phase continuity equations and 'simp' quadratic
+    rel-perm, linear capillary pressure psk relations
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 density_w_params,
+                 density_n_params,
+                 diagonal_conductivity=True):
+
+        TwophaseDarcy_fc.__init__(self,
+                                  nd=nd,
+                                  dimensionless_gravity=dimensionless_gravity,
+                                  density_w=density_w,
+                                  density_n=density_n,
+                                  viscosity_w=viscosity_w,
+                                  viscosity_n=viscosity_n,
+                                  density_w_parameters=density_w_params,
+                                  density_n_parameters=density_n_params,
+                                  psk_model='simp',
+                                  nMaterialTypes=len(thetaR_types),
+                                  diagonal_conductivity=diagonal_conductivity)
+        for input in [thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types)
+
+
+class TwophaseDarcy_fc_pp(TwophaseDarcyFlow_base):
+    r"""continuity equation for each phase
+
+    .. math::
+
+      \pd{m_w}{t} - \deld (\ten{a}_w \grad \phi_w) + r_w = 0
+      \pd{m_n}{t} - \deld (\ten{a}_n \grad \phi_n) + r_n = 0
+    
+    """
+    
+    # (normalized) mass for each phase :math:`m_i = \theta_i \rho_i,
+    # i=w,n`
+
+    # .. math::
+
+    #    \theta_i = \theta_s S_i
+    #    \rho_i   = \varrho_i/\varrho_{i,0}, i=w,n
+
+    # where :math:`S_i` is the saturation for each phase,
+    # :math:`\varrho_{i}` is the density and :math:`\varrho_{i,0}` is a
+    # reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+    #    \ten{a}_i = \rho_i k_{r,i}/\hat{\mu}_i \ten{K}_s
+
+    # and the potentials are defined as
+
+    # .. math::
+
+    #    \phi_{w}  = \psi_{w} - \rho_w \vec g\cdot \vec x
+    #    \phi_{n}  = \psi_{n} - b \rho_n \vec g\cdot \vec x
+
+    # where
+
+    # .. math::
+
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are
+
+    # .. math::
+
+    #   \psi_w, and \psi_c
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #   r_i = r_i(\vec x,t)
+
+    # slight compressibility assumed in spatial gradients
+
+    # """
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_fc_pp_sd_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_fc_pp_sd_het_matType = staticmethod(twophaseDarcy_fc_pp_sd_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 diagonal_conductivity=True,
+                 nPSKsplineKnots=None):
+        TwophaseDarcyFlow_base.__init__(self,
+                                        nd=nd,
+                                        dimensionless_gravity=dimensionless_gravity,
+                                        density_w=density_w,
+                                        density_n=density_n,
+                                        viscosity_w=viscosity_w,
+                                        viscosity_n=viscosity_n,
+                                        density_w_parameters=density_w_parameters,
+                                        density_n_parameters=density_n_parameters,
+                                        psk_model=psk_model,
+                                        nMaterialTypes=nMaterialTypes,
+                                        diagonal_conductivity=diagonal_conductivity,
+                                        nPSKsplineKnots=nPSKsplineKnots)
+
+        nc=2
+        variableNames=['psi_w','psi_c']
+        mass = {0:{0:'nonlinear',1:'nonlinear'},
+                1:{0:'nonlinear',1:'nonlinear'}}
+        advection = {}
+        hamiltonian={}
+        potential = {0:{1:'nonlinear',#actually this is just linear if we use slight compressibility
+                        0:'nonlinear'},#don't really need saturation dependence for potential
+                     1:{0:'nonlinear',
+                        1:'nonlinear'}}
+        diffusion = {0:{0:{0:'nonlinear',
+                           1:'nonlinear'}},
+                     1:{1:{0:'nonlinear',
+                           1:'nonlinear'}}}
+        reaction = {0:{0:'linear'},
+                    1:{1:'linear'}}
+
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i')),
+                                      (1,1):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i')),
+                                      (1,1):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+
+
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseDarcyFlow_base.initializeElementQuadrature(self,t,cq)
+        #
+        cq['sw'] = numpy.zeros(cq[('u',0)].shape,'d')
+        cq[('dpsi_n',0)].fill(1.0)
+        cq[('dpsi_n',1)].fill(1.0)
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseDarcyFlow_base.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        if ('u',0) in cebq:
+            cebq['sw'] = numpy.zeros(cebq[('u',0)].shape,'d')
+            cebq[('dpsi_n',0)].fill(1.0)
+            cebq[('dpsi_n',1)].fill(1.0)
+        if ('u',0) in cebq_global:
+            cebq_global['sw'] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+            cebq_global[('dpsi_n',0)].fill(1.0)
+            cebq_global[('dpsi_n',1)].fill(1.0)
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseDarcyFlow_base.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        cebqe['sw'] = numpy.zeros(cebqe[('u',0)].shape,'d')
+        cebqe[('dpsi_n',0)].fill(1.0)
+        cebqe[('dpsi_n',1)].fill(1.0)
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        TwophaseDarcyFlow_base.initializeGeneralizedInterpolationPointQuadrature(self,t,cip)
+        cip['sw'] = numpy.zeros(cip[('u',0)].shape,'d')
+        cip[('dpsi_n',0)].fill(1.0)
+        cip[('dpsi_n',1)].fill(1.0)
+    def evaluate(self,t,c):
+        if c[('u',0)].shape == self.q_shape:
+            materialTypes = self.materialTypes_q
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ebqe_shape:
+            materialTypes = self.materialTypes_ebqe
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ip_shape:
+            materialTypes = self.materialTypes_ip
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ebq_shape:
+            materialTypes = self.materialTypes_ebq
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        else:
+            assert False, "no materialType found to match c[('u',0)].shape= %s " % c[('u',0)].shape
+        assert self.rwork_psk is not None
+        #mwf do some debugging
+        assert materialTypes.max() < self.nMaterialTypes
+        assert materialTypes.min() == 0
+
+        self.twophaseDarcy_fc_pp_sd_het_matType(self.psk_types[self.psk_model],
+                                                self.density_types[self.density_w_model],
+                                                self.density_types[self.density_n_model],
+                                                self.sdInfo[(0,0)][0],
+                                                self.sdInfo[(0,0)][1],
+                                                materialTypes,
+                                                self.muw,
+                                                self.mun,
+                                                self.omega_types,
+                                                self.Ksw_types,
+                                                self.b,
+                                                self.rwork_psk,self.iwork_psk,
+                                                self.rwork_psk_tolerances,
+                                                self.rwork_density_w,
+                                                self.rwork_density_n,
+                                                self.g[:self.nd],#todo get consistent on dimension setting
+                                                c['x'],
+                                                c[('u',0)],
+                                                c[('u',1)],
+                                                c['sw'],
+                                                c[('m',0)],
+                                                c[('dm',0,0)],
+                                                c[('dm',0,1)],
+                                                c[('m',1)],
+                                                c[('dm',1,0)],
+                                                c[('dm',1,1)],
+                                                c[('phi',0)],
+                                                c[('dphi',0,0)],
+                                                c[('phi',1)],
+                                                c[('dphi',1,0)],
+                                                c[('dphi',1,1)],
+                                                c[('a',0,0)],
+                                                c[('da',0,0,0)],
+                                                c[('da',0,0,1)],
+                                                c[('a',1,1)],
+                                                c[('da',1,1,0)],
+                                                c[('da',1,1,1)])
+
+        #todo put this back in cpp eval
+        #c['psi_n'][:] = c[('u',0)]
+        #c['psi_n'] += c[('u',1)]
+        #c[('dpsi_n',0)].fill(1.0)
+        #c[('dpsi_n',1)].fill(1.0)
+        c['psi_n'][:] = c[('phi',1)]
+        c[('dpsi_n',0)][:] = c[('dphi',1,0)]
+        c[('dpsi_n',1)][:] = c[('dphi',1,1)]
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    c['sw'],
+                                    vol_frac_w,
+                                    vol_frac_n)
+        #mwf debug
+        if (numpy.isnan(c[('da',0,0,0)]).any() or
+            numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('da',1,1,0)]).any() or
+            numpy.isnan(c[('a',1,1)]).any() or
+            numpy.isnan(c[('u',0)]).any() or
+            numpy.isnan(c[('m',0)]).any() or
+            numpy.isnan(c[('dm',0,0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+#
+class FullyCoupledPressurePressureMualemVanGenuchten(TwophaseDarcy_fc_pp):
+    """Formulation using phase continuity equations, pressure-pressure
+    formulation and Van-Genuchten Mualem psk relations
+
+    Basically a convenience wrapper for fully coupled approximation
+    with volume-fraction based inputs as in Richards' equation
+    formulations
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 density_w_params,
+                 density_n_params,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 use_spline = False,
+                 nPSKsplineKnots=None):
+        self.use_spline = use_spline
+        psk_model = 'VGM'
+        if self.use_spline:
+            assert nPSKsplineKnots is not None
+            psk_model = 'PSKspline'
+
+        TwophaseDarcy_fc_pp.__init__(self,
+                                     nd=nd,
+                                     dimensionless_gravity=dimensionless_gravity,
+                                     density_w=density_w,
+                                     density_n=density_n,
+                                     viscosity_w=viscosity_w,
+                                     viscosity_n=viscosity_n,
+                                     density_w_parameters=density_w_params,
+                                     density_n_parameters=density_n_params,
+                                     psk_model=psk_model,
+                                     nMaterialTypes=len(thetaR_types),
+                                     diagonal_conductivity=diagonal_conductivity,
+                                     nPSKsplineKnots=nPSKsplineKnots)
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        if self.use_spline:
+            from . import cpskRelations
+            self.splineTableWork = numpy.zeros((self.nPskParams*self.nMaterialTypes),'d')
+            pskCalcFlag = 1 #formulation is f(psic)
+            rwork_tmp = numpy.zeros((4,),'d')
+            rwork_tol_tmp = numpy.zeros((2,),'d')
+            rwork_tol_tmp[0] = max(vgm_small_eps,1.0e-5); rwork_tol_tmp[1] = vgm_ns_del
+            #mwf come up with this as an input
+            psic_min_types=numpy.zeros((self.nMaterialTypes,),'d')
+            psic_max_types=numpy.zeros((self.nMaterialTypes,),'d')
+            for i in range(self.nMaterialTypes):
+                psic,krw,krn,dpsic,dkrw,dkrn= cpskRelations.vgm_calc_from_sw(Sw_min_types[i],Sw_min_types[i],Sw_max_types[i],
+                                                                             vgm_alpha_types[i],vgm_m_types[i],vgm_small_eps,vgm_ns_del)
+                psic_max_types[i]=3.0#psic*0.1
+                psic_min_types[i]=max(vgm_small_eps,1.0e-5)
+            #mwf debug
+            import pdb
+            import matplotlib
+            from matplotlib import pylab
+            for i in range(self.nMaterialTypes):
+                psic_domain = numpy.zeros((self.nPSKsplineKnots,),'d')
+                psic_domain[1:-1] = numpy.linspace(psic_min_types[i],psic_max_types[i],num=self.nPSKsplineKnots-2)
+                psic_domain[0] = 0.99*psic_min_types[i]; psic_domain[-1] = 1.01*psic_max_types[i]
+                materialOffset = i*self.nPskParams
+                rwork_tmp[0] = Sw_min_types[i]; rwork_tmp[1]  = Sw_max_types[i];
+                rwork_tmp[2] = vgm_alpha_types[i]; rwork_tmp[3]= vgm_m_types[i]
+                self.generateSplineTables(self.psk_types['VGM'],
+                                          materialOffset,
+                                          pskCalcFlag,
+                                          psic_domain,
+                                          rwork_tmp,
+                                          self.iwork_psk,
+                                          rwork_tol_tmp,
+                                          self.splineTableWork)
+
+                #mwf debug
+                pdb.set_trace()
+                pylab.figure(1); pylab.plot(self.splineTableWork[materialOffset:materialOffset+self.nPSKsplineKnots],
+                                            self.splineTableWork[materialOffset+self.nPSKsplineKnots:materialOffset+2*self.nPSKsplineKnots],'b--')
+                pylab.figure(2); pylab.plot(self.splineTableWork[materialOffset:self.nPSKsplineKnots],
+                                            self.splineTableWork[materialOffset+2*self.nPSKsplineKnots:materialOffset+3*self.nPSKsplineKnots],'r--')
+                pylab.figure(2); pylab.plot(self.splineTableWork[materialOffset:self.nPSKsplineKnots],
+                                            self.splineTableWork[materialOffset+3*self.nPSKsplineKnots:materialOffset+4*self.nPSKsplineKnots],'g--')
+                pylab.show()
+            #
+            self.setMaterialTypes(Ksw_types=Ksw_types,
+                                  omega_types=thetaS_types,
+                                  Sw_max_types=Sw_max_types,
+                                  Sw_min_types=Sw_min_types,
+                                  psk_spline_types=self.splineTableWork)
+
+
+        else:
+            self.setMaterialTypes(Ksw_types=Ksw_types,
+                                  omega_types=thetaS_types,
+                                  Sw_max_types=Sw_max_types,
+                                  Sw_min_types=Sw_min_types,
+                                  vg_alpha_types=vgm_alpha_types,
+                                  vg_m_types=vgm_m_types)
+
+
+class FullyCoupledPressurePressureSimplePSKs(TwophaseDarcy_fc_pp):
+    """Formulation using phase continuity equations and 'simp' quadratic
+    rel-perm, linear capillary pressure psk relations
+    pressure-pressure formulation
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 density_w_params,
+                 density_n_params,
+                 diagonal_conductivity=True):
+
+        TwophaseDarcy_fc_pp.__init__(self,
+                                     nd=nd,
+                                     dimensionless_gravity=dimensionless_gravity,
+                                     density_w=density_w,
+                                     density_n=density_n,
+                                     viscosity_w=viscosity_w,
+                                     viscosity_n=viscosity_n,
+                                     density_w_parameters=density_w_params,
+                                     density_n_parameters=density_n_params,
+                                     psk_model='simp',
+                                     nMaterialTypes=len(thetaR_types),
+                                     diagonal_conductivity=diagonal_conductivity)
+        for input in [thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types)
+
+
+
+
+###########
+class TwophaseDarcy_split_pressure_base(TwophaseDarcyFlow_base):
+    """Base class for 'pressure' or total flow conservation equation in
+    fractional flow formulations. This
+
+    The primary functionality of the base class is to handle synchronization with a 'saturation' model to
+    get the saturation, S_w, and capillary pressure (head), \\psi_c, variables
+
+    """
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcyFlow_base.__init__(self,
+                                        nd=nd,
+                                        dimensionless_gravity=dimensionless_gravity,
+                                        density_w=density_w,
+                                        density_n=density_n,
+                                        viscosity_w=viscosity_w,
+                                        viscosity_n=viscosity_n,
+                                        density_w_parameters=density_w_parameters,
+                                        density_n_parameters=density_n_parameters,
+                                        psk_model=psk_model,
+                                        nMaterialTypes=nMaterialTypes,
+                                        diagonal_conductivity=diagonal_conductivity)
+
+        self.nc=1
+        self.nd=nd
+        #
+        self.nSatModel=nSatModel
+        #for debugging
+        self.swConstant=swConstant
+        self.capillaryDiffusionScaling=capillaryDiffusionScaling
+    def attachModels(self,modelList):
+        if self.nSatModel is None:
+            print('Warning TwophaseDarcy_split_pressure_base nSatModel is None returning in attachModels')
+            return
+        #not ideal, but need a way to force nonlinear potential to be evaluated in saturation model
+        modelList[self.nSatModel].calculateElementCoefficients()
+        self.q_s_w   = modelList[self.nSatModel].q[('u',0)]
+        self.ebqe_s_w = modelList[self.nSatModel].ebqe[('u',0)]
+        if ('u',0) in modelList[self.nSatModel].ebq:
+            self.ebq_s_w = modelList[self.nSatModel].ebq[('u',0)]
+        #mwf need to check
+        assert ('u',0) in modelList[self.nSatModel].phi_ip
+        assert self.ip_s_w.shape ==  modelList[self.nSatModel].phi_ip[('u',0)].shape
+        self.ip_s_w = modelList[self.nSatModel].phi_ip[('u',0)]
+        #mwf hack 04/03/09 skip
+        #assert modelList[self.nSatModel].phi_ip.has_key(('grad(phi)',0))
+        self.ip_grad_psic = None#modelList[self.nSatModel].phi_ip[('grad(phi)',0)]
+        #mwf end ip stuff
+        self.q_grad_psic   = modelList[self.nSatModel].q[('grad(phi)',0)]
+        self.ebqe_grad_psic = modelList[self.nSatModel].ebqe[('grad(phi)',0)]
+        if ('grad(phi)',0) in modelList[self.nSatModel].ebq:
+            self.ebq_grad_psic = modelList[self.nSatModel].ebq[('grad(phi)',0)]
+        self.q_psic   = modelList[self.nSatModel].q[('phi',0)]
+        self.ebqe_psic= modelList[self.nSatModel].ebqe[('phi',0)]
+        if ('phi',0) in modelList[self.nSatModel].ebq:
+            self.ebq_psic = modelList[self.nSatModel].ebq[('phi',0)]
+        assert ('phi',0) in modelList[self.nSatModel].phi_ip
+        assert self.ip_psic.shape ==  modelList[self.nSatModel].phi_ip[('phi',0)].shape
+        self.ip_psic = modelList[self.nSatModel].phi_ip[('phi',0)]
+        #
+        self.q_grad_sw   = modelList[self.nSatModel].q[('grad(u)',0)]
+        self.ebqe_grad_sw = modelList[self.nSatModel].ebqe[('grad(u)',0)]
+        if ('grad(u)',0) in modelList[self.nSatModel].ebq:
+            self.ebq_grad_sw = modelList[self.nSatModel].ebq[('grad(u)',0)]
+
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseDarcyFlow_base.initializeElementQuadrature(self,t,cq)
+        #set up dummy values in case we're not running the other model
+        self.q_s_w   = numpy.zeros(cq[('u',0)].shape,'d')
+        self.q_s_w.fill(self.swConstant)
+        self.q_grad_psic   = numpy.zeros(cq[('f',0)].shape,'d')
+        self.q_psic        = numpy.zeros(cq[('u',0)].shape,'d')
+        self.q_grad_sw   = numpy.zeros(cq[('f',0)].shape,'d')
+        #mwf not sure if this is ok
+        cq['psi_n'] = numpy.zeros(cq[('u',0)].shape,'d')
+        cq[('dpsi_n',0)] = numpy.ones(cq[('u',0)].shape,'d')
+
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseDarcyFlow_base.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        #set up dummy values in case we're not running the other model
+        self.ebq_s_w = numpy.zeros(cebq[('u',0)].shape,'d')
+        self.ebq_s_w.fill(self.swConstant)
+        self.ebq_grad_psic = numpy.zeros(cebq[('f',0)].shape,'d')
+        self.ebq_psic = numpy.zeros(cebq[('u',0)].shape,'d')
+        self.ebq_grad_sw = numpy.zeros(cebq[('f',0)].shape,'d')
+        if ('u',0) in cebq:
+            cebq['psi_n'] = numpy.zeros(cebq[('u',0)].shape,'d')
+            cebq[('dpsi_n',0)] = numpy.ones(cebq[('u',0)].shape,'d')
+        if ('u',0) in cebq_global:
+            cebq_global['psi_n'] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+            cebq_global[('dpsi_n',0)] = numpy.ones(cebq_global[('u',0)].shape,'d')
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseDarcyFlow_base.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        #set up dummy values in case we're not running the other model
+        self.ebqe_s_w = numpy.zeros(cebqe[('u',0)].shape,'d')
+        self.ebqe_s_w.fill(self.swConstant)
+        self.ebqe_grad_psic = numpy.zeros(cebqe[('f',0)].shape,'d')
+        self.ebqe_psic = numpy.zeros(cebqe[('u',0)].shape,'d')
+        self.ebqe_grad_sw = numpy.zeros(cebqe[('f',0)].shape,'d')
+        cebqe['psi_n'] = numpy.zeros(cebqe[('u',0)].shape,'d')
+        cebqe[('dpsi_n',0)] = numpy.ones(cebqe[('u',0)].shape,'d')
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        TwophaseDarcyFlow_base.initializeGeneralizedInterpolationPointQuadrature(self,t,cip)
+        #set up dummy values in case we're not running the other model
+        self.ip_s_w = numpy.zeros(cip[('u',0)].shape,'d')
+        self.ip_s_w.fill(self.swConstant)
+        self.ip_grad_psic = numpy.zeros(cip[('f',0)].shape,'d')
+        self.ip_psic = numpy.zeros(cip[('u',0)].shape,'d')
+        self.ip_grad_sw = numpy.zeros(cip[('f',0)].shape,'d')
+        cip['psi_n'] = numpy.zeros(cip[('u',0)].shape,'d')
+        cip[('dpsi_n',0)] = numpy.ones(cip[('u',0)].shape,'d')
+
+
+#
+class TwophaseDarcy_split_saturation_base(TwophaseDarcyFlow_base):
+    """Base class for aqueous phase mass conservation equation
+    (saturation equation) in a fractional flow formulation.
+
+    The primary responsibility of the base class is to handle
+    synchronization with the 'pressure' equation to get the total flow
+    velocity variable, q_t, and aqueous phase pressure head, psi_w
+
+    """
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nPressModel=0,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcyFlow_base.__init__(self,
+                                        nd=nd,
+                                        dimensionless_gravity=dimensionless_gravity,
+                                        density_w=density_w,
+                                        density_n=density_n,
+                                        viscosity_w=viscosity_w,
+                                        viscosity_n=viscosity_n,
+                                        density_w_parameters=density_w_parameters,
+                                        density_n_parameters=density_n_parameters,
+                                        psk_model=psk_model,
+                                        nMaterialTypes=nMaterialTypes,
+                                        diagonal_conductivity=diagonal_conductivity)
+
+        self.nc=1
+        self.nd=nd
+        self.nPressModel=nPressModel
+        #for debugging
+        self.qScalarConstant=1.0
+        self.capillaryDiffusionScaling=capillaryDiffusionScaling
+        self.advectionScaling=advectionScaling
+    def attachModels(self,modelList):
+        if self.nPressModel is None:
+            print('Warning TwophaseDarcy_split_saturation_base nPressModel is None returning in attachModels')
+            return
+        self.flowModel = modelList[self.nPressModel]
+        #
+        self.q_q_t    = modelList[self.nPressModel].q[('velocity',0)]
+        self.ebqe_q_t  = modelList[self.nPressModel].ebqe[('velocity',0)]
+        if ('velocity',0) in modelList[self.nPressModel].ebq:
+            self.ebq_q_t  = modelList[self.nPressModel].ebq[('velocity',0)]
+        #do we really need other model values for q_t in potential calculation?
+        assert self.ip_psiw.shape == modelList[self.nPressModel].phi_ip[('u',0)].shape
+        self.ip_psiw = modelList[self.nPressModel].phi_ip[('u',0)]
+        self.q_psiw    = modelList[self.nPressModel].q[('u',0)]
+        self.ebqe_psiw = modelList[self.nPressModel].ebqe[('u',0)]
+        if ('u',0) in modelList[self.nPressModel].ebq:
+            self.ebq_psiw = modelList[self.nPressModel].ebq[('u',0)]
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseDarcyFlow_base.initializeElementQuadrature(self,t,cq)
+        #set up dummy values in case we're not running the other model
+        self.q_q_t   = numpy.zeros(cq[('f',0)].shape,'d')
+        self.q_q_t[:] = self.qScalarConstant
+        self.q_psiw   = numpy.ones(cq[('u',0)].shape,'d')
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseDarcyFlow_base.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        #set up dummy values in case we're not running the other model
+        self.ebq_q_t = numpy.zeros(cebq[('f',0)].shape,'d')
+        self.ebq_q_t[:] = self.qScalarConstant
+        self.ebq_psiw = numpy.ones(cebq[('u',0)].shape,'d')
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseDarcyFlow_base.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        #set up dummy values in case we're not running the other model
+        self.ebqe_q_t = numpy.zeros(cebqe[('f',0)].shape,'d')
+        self.ebqe_q_t[:] = self.qScalarConstant
+        self.ebqe_psiw = numpy.ones(cebqe[('u',0)].shape,'d')
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        TwophaseDarcyFlow_base.initializeGeneralizedInterpolationPointQuadrature(self,t,cip)
+        #set up dummy values in case we're not running the other model
+        self.ip_q_t = numpy.zeros(cip[('f',0)].shape,'d')
+        self.ip_q_t[:] = self.qScalarConstant
+        self.ip_psiw = numpy.ones(cip[('u',0)].shape,'d')
+
+class TwophaseDarcy_incompressible_split_pressure(TwophaseDarcy_split_pressure_base):
+    """Total flow conservation equation in an incompressible fractional
+    flow formulation
+
+    """
+    # Saturation equation
+
+    # .. math::
+
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-w}
+    #     \pd{m_w}{t} + \deld\left(\vec f_w - \ten{a}_{w}\grad \phi_w \right) + r_w &=& 0
+    #     \end{eqnarray}
+    #     and total flow conservation equation
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-m}
+    #     \deld\left(\vec f_m - \ten{a}_m \grad \phi_m \right) + r_m &=& 0
+    #     \end{eqnarray}
+
+    #     \begin{table}[ht]
+    #     \caption{Coefficient definitions for Two-phase flow, \eqn{2p-ff-mb-w} and \eqn{2p-ff-mb-m}
+    #     \label{tab:2p-ff-coef-1}
+    #     }
+    #     \begin{tabular}{cc}
+    #     \hline
+    #     Var. & Def. \\
+    #     \hline
+    #     $u_w$ & $S_w $ \\
+    #     $u_n$ & $\psi_w $ \\
+    #     $\phi_w$ & $\psi_c$ \\
+    #     $\phi_m$ & $\psi_w$  \\
+    #     $m_w$ & $\theta_s \rho_{w}S_w$  \\
+    #     $\vec f_w$ & $\gvec{\sigma}_t F_w - \ten{K}_s\lambda_wF_n\left(b\rho_n - \rho_w\right)\vec g_u$  \\
+    #     $\vec f_m$ &$-\ten{K}_s\lambda_tF_n\grad \psi_c + \ten{K}_s\vec g\lambda_t\left[\rho_w + F_n\left(b\rho_n - \rho_w\right)\right]$\\
+    #     $\ten a_{w,w}$ & $-\lambda_wF_n \ten{K}_{s}$ \\
+    #     $\ten a_{m,m}$ & $\lambda_t \ten{K}_{s}$ \\
+    #     \hline
+    #     $F_i $ & $\lambda_i/\lambda_t $, $i=w,n$  \\
+    #     $\grad \psi_c $ & $\od{\psi_c}{S_w}\grad S_w $  \\
+    #     $\gvec {\sigma}_t$ & $\gvec \sigma_w + \gvec \sigma_n$\\
+    #     \hline
+    #     \end{tabular}
+    #     \end{table}
+
+    #  Here :math:`S_i` is the saturation for each phase,
+    #  :math:`\varrho_{i}` is the density and :math:`\varrho_{i,0}` is a
+    #  reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+
+    # and
+   
+    # .. math::
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #   r_m = r_m(\vec x,t)
+
+    # """
+#    TODO:
+#
+#      Figure out if really need to evaluate potential interpolation points
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_incompressible_split_sd_pressure_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_incompressible_split_sd_pressure_het_matType = staticmethod(twophaseDarcy_incompressible_split_sd_pressure_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_split_pressure_base.__init__(self,
+                                                   nd=nd,
+                                                   dimensionless_gravity=dimensionless_gravity,
+                                                   density_w=density_w,
+                                                   density_n=density_n,
+                                                   viscosity_w=viscosity_w,
+                                                   viscosity_n=viscosity_n,
+                                                   psk_model=psk_model,
+                                                   nMaterialTypes=nMaterialTypes,
+                                                   nSatModel=nSatModel,
+                                                   diagonal_conductivity=diagonal_conductivity,
+                                                   swConstant=swConstant,
+                                                   capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        variableNames=['psi_w']
+        #these are only nonlinear for compressible flow
+        mass      = {}
+        advection = {0:{0:'linear'}}
+        hamiltonian={}
+        diffusion = {0:{0: {0:'linear'}}}
+        potential = {0:{0: 'u'}}
+        reaction  = {0:{0:'linear'}}
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         self.nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+    def evaluate(self,t,c):
+        if c[('u',0)].shape == self.q_s_w.shape:
+            materialTypes = self.materialTypes_q
+            s_w = self.q_s_w
+            grad_psic = self.q_grad_psic
+            grad_sw   = self.q_grad_sw
+            c['psi_n']= numpy.copy(self.q_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+            #mwf debug
+            #import pdb
+            #pdb.set_trace()
+            #for eN in range(c['x'].shape[0]):
+            #    for k in range(c['x'].shape[1]):
+            #        if (1.25 <= c['x'][eN,k,0] and c['x'][eN,k,0] <= 2.25 and
+            #            1.25 <= c['x'][eN,k,1] and c['x'][eN,k,1] <= 1.5):
+                        #mwf major hack to test initialization
+                        #grad_psic[eN,k,0] = 0.0
+                        #grad_psic[eN,k,1] = 1.0
+            #
+            #            print "split press eval inside lens eN=%s k=%s x=%s grad_psiw= %s grad_psic= %s s_w= %s " % (eN,k,c['x'][eN,k],c[('grad(u)',0)][eN,k],grad_psic[eN,k],s_w[eN,k])
+            #        else:
+            #            print "split press eval outside lens eN=%s k=%s x=%s grad_psiw= %s grad_psic= %s s_w= %s " % (eN,k,c['x'][eN,k],c[('grad(u)',0)][eN,k],grad_psic[eN,k],s_w[eN,k])
+
+            #import pdb
+            #pdb.set_trace()
+        elif c[('u',0)].shape == self.ebqe_s_w.shape:
+            materialTypes = self.materialTypes_ebqe
+            s_w = self.ebqe_s_w
+            grad_psic = self.ebqe_grad_psic
+            grad_sw   = self.ebqe_grad_sw
+            c['psi_n']= numpy.copy(self.ebqe_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ip_s_w.shape:
+            c['psi_n']= numpy.copy(self.ip_psic)
+            c['psi_n'] += c[('u',0)]
+            #mwf hack 04/03/09 skip
+            return
+            materialTypes = self.materialTypes_ip
+            s_w = self.ip_s_w
+            grad_psic = self.ip_grad_psic
+            grad_sw   = self.ip_grad_sw
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        else:
+            assert c[('u',0)].shape == self.ebq_s_w.shape
+            materialTypes = self.materialTypes_ebq
+            s_w = self.ebq_s_w
+            grad_psic = self.ebq_grad_psic
+            grad_sw   = self.ebq_grad_sw
+            c['psi_n']= numpy.copy(self.ebq_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        assert self.rwork_psk is not None
+
+        self.twophaseDarcy_incompressible_split_sd_pressure_het_matType(self.psk_types[self.psk_model],
+                                                                        self.sdInfo[(0,0)][0],
+                                                                        self.sdInfo[(0,0)][1],
+                                                                        materialTypes,
+                                                                        self.muw,
+                                                                        self.mun,
+                                                                        self.omega_types,
+                                                                        self.Ksw_types,
+                                                                        self.b,
+                                                                        self.capillaryDiffusionScaling,
+                                                                        self.rwork_psk,self.iwork_psk,
+                                                                        self.rwork_psk_tolerances,
+                                                                        self.rwork_density_w,
+                                                                        self.rwork_density_n,
+                                                                        self.g[:self.nd],
+                                                                        s_w,
+                                                                        grad_psic,
+                                                                        c[('f',0)],
+                                                                        c[('a',0,0)])
+
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    s_w,
+                                    vol_frac_w,
+                                    vol_frac_n)
+        #mwf debug
+        if (numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('f',0)]).any() or
+            numpy.isnan(c[('u',0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        if c[('u',0)].shape == self.q_s_w.shape:
+            c['Ks']=c[('a',0,0)][:,:,0]
+
+#
+class TwophaseDarcy_incompressible_split_saturation(TwophaseDarcy_split_saturation_base):
+    """Aqueous phase mass conservation equation (saturation equation) in
+    an incompressible fractional flow formulation
+ 
+    """
+    
+    # Saturation equation
+
+    # .. math::
+
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-w}
+    #     \pd{m_w}{t} + \deld\left(\vec f_w - \ten{a}_{w}\grad \phi_w \right) + r_w &=& 0
+    #     \end{eqnarray}
+    #     and total flow conservation equation
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-m}
+    #     \deld\left(\vec f_m - \ten{a}_m \grad \phi_m \right) + r_m &=& 0
+    #     \end{eqnarray}
+
+    #     \begin{table}[ht]
+    #     \caption{Coefficient definitions for Two-phase flow, \eqn{2p-ff-mb-w} and \eqn{2p-ff-mb-m}
+    #     \label{tab:2p-ff-coef-1}
+    #     }
+    #     \begin{tabular}{cc}
+    #     \hline
+    #     Var. & Def. \\
+    #     \hline
+    #     $u_w$ & $S_w $ \\
+    #     $u_n$ & $\psi_w $ \\
+    #     $\phi_w$ & $\psi_c$ \\
+    #     $\phi_m$ & $\psi_w$  \\
+    #     $m_w$ & $\theta_s \rho_{w}S_w$  \\
+    #     $\vec f_w$ & $\gvec{\sigma}_t F_w - \ten{K}_s\lambda_wF_n\left(b\rho_n - \rho_w\right)\vec g_u$  \\
+    #     $\vec f_m$ &$-\ten{K}_s\lambda_tF_n\grad \psi_c + \ten{K}_s\vec g\lambda_t\left[\rho_w + F_n\left(b\rho_n - \rho_w\right)\right]$\\
+    #     $\ten a_{w,w}$ & $-\lambda_wF_n \ten{K}_{s}$ \\
+    #     $\ten a_{m,m}$ & $\lambda_t \ten{K}_{s}$ \\
+    #     \hline
+    #     $F_i $ & $\lambda_i/\lambda_t $, $i=w,n$  \\
+    #     $\grad \psi_c $ & $\od{\psi_c}{S_w}\grad S_w $  \\
+    #     $\gvec {\sigma}_t$ & $\gvec \sigma_w + \gvec \sigma_n$\\
+    #     \hline
+    #     \end{tabular}
+    #     \end{table}
+
+    #  Here :math:`S_i` is the saturation for each phase, :math:`\varrho_{i}` is the density and
+    #  :math:`\varrho_{i,0}` is a reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+
+    # and
+
+    # .. math::
+
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #   r_m = r_m(\vec x,t)
+    
+    # """
+#    TODO:
+#
+#      Figure out if really need to evaluate potential interpolation points
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_incompressible_split_sd_saturation_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_incompressible_split_sd_saturation_het_matType = staticmethod(twophaseDarcy_incompressible_split_sd_saturation_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nPressModel=0,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_split_saturation_base.__init__(self,
+                                                     nd=nd,
+                                                     dimensionless_gravity=dimensionless_gravity,
+                                                     density_w=density_w,
+                                                     density_n=density_n,
+                                                     viscosity_w=viscosity_w,
+                                                     viscosity_n=viscosity_n,
+                                                     psk_model=psk_model,
+                                                     nMaterialTypes=nMaterialTypes,
+                                                     nPressModel=nPressModel,
+                                                     diagonal_conductivity=diagonal_conductivity,
+                                                     qScalarConstant=qScalarConstant,
+                                                     capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                     advectionScaling=advectionScaling)
+
+        variableNames=['s_w']
+        mass      = {0:{0:'linear'}}
+        advection = {0:{0:'nonlinear'}}
+        hamiltonian={}
+        diffusion = {0:{0:{0:'nonlinear'}}}
+        potential = {0:{0: 'nonlinear'}}
+        reaction  = {0:{0:'linear'}}
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         self.nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+    def evaluate(self,t,c):
+        if c[('f',0)].shape == self.q_q_t.shape:
+            materialTypes = self.materialTypes_q
+            q_t = self.q_q_t
+            psiw = self.q_psiw
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+        elif c[('f',0)].shape == self.ebqe_q_t.shape:
+            materialTypes = self.materialTypes_ebqe
+            q_t = self.ebqe_q_t
+            psiw = self.ebqe_psiw
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('f',0)].shape == self.ip_q_t.shape:
+            materialTypes = self.materialTypes_ip
+            q_t = self.ip_q_t
+            psiw = self.ip_psiw
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        else:
+            assert c[('f',0)].shape == self.ebq_q_t.shape
+            materialTypes = self.materialTypes_ebq
+            q_t = self.ebq_q_t
+            psiw = self.ebq_psiw
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        assert self.rwork_psk is not None
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        #the kernel takes the density laws and the water pressure head too (as the slightly
+        #compressible version is called); they were missing, and the call raised TypeError
+        self.twophaseDarcy_incompressible_split_sd_saturation_het_matType(self.psk_types[self.psk_model],
+                                                                          self.density_types[self.density_w_model],
+                                                                          self.density_types[self.density_n_model],
+                                                                          self.sdInfo[(0,0)][0],
+                                                                          self.sdInfo[(0,0)][1],
+                                                                          materialTypes,
+                                                                          self.muw,
+                                                                          self.mun,
+                                                                          self.omega_types,
+                                                                          self.Ksw_types,
+                                                                          self.b,
+                                                                          self.capillaryDiffusionScaling,
+                                                                          self.advectionScaling,
+                                                                          self.rwork_psk,self.iwork_psk,
+                                                                          self.rwork_psk_tolerances,
+                                                                          self.rwork_density_w,
+                                                                          self.rwork_density_n,
+                                                                          self.g[:self.nd],
+                                                                          q_t,
+                                                                          psiw,
+                                                                          c[('u',0)],
+                                                                          c[('m',0)],
+                                                                          c[('dm',0,0)],
+                                                                          c[('phi',0)],
+                                                                          c[('dphi',0,0)],
+                                                                          c[('f',0)],
+                                                                          c[('df',0,0)],
+                                                                          c[('a',0,0)],
+                                                                          c[('da',0,0,0)])
+
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    c[('u',0)],
+                                    vol_frac_w,
+                                    vol_frac_n)
+
+        #mwf debug
+#         if c[('f',0)].shape == self.ip_q_t.shape:
+#             for eN in range(c['x'].shape[0]):
+#                 for k in range(c['x'].shape[1]):
+#                     if (1.25 <= c['x'][eN,k,0] and c['x'][eN,k,0] <= 2.25 and
+#                         1.25 <= c['x'][eN,k,1] and c['x'][eN,k,1] <= 1.5):
+#                         print "split sat eval inside lens eN=%s k=%s x=%s matID=%s psic= %s s_w= %s " % (eN,k,c['x'][eN,k],materialTypes[eN],c[('phi',0)][eN,k],c[('u',0)][eN,k])
+#                         if (1.25 < c['x'][eN,k,0] and c['x'][eN,k,0] < 2.25 and
+#                             1.25 < c['x'][eN,k,1] and c['x'][eN,k,1] < 1.5):
+#                             assert materialTypes[eN] == 1
+#                     else:
+#                         print "split sat eval outside lens eN=%s k=%s x=%s matID=%s psic= %s s_w= %s " % (eN,k,c['x'][eN,k],materialTypes[eN],c[('phi',0)][eN,k],c[('u',0)][eN,k])
+#                         assert materialTypes[eN] == 0
+
+
+            #import pdb
+            #pdb.set_trace()
+
+        #mwf debug
+        if (numpy.isnan(c[('da',0,0,0)]).any() or
+            numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('phi',0)]).any() or
+            numpy.isnan(c[('dphi',0,0)]).any() or
+            numpy.isnan(c[('df',0,0)]).any() or
+            numpy.isnan(c[('f',0)]).any() or
+            numpy.isnan(c[('u',0)]).any() or
+            numpy.isnan(c[('m',0)]).any() or
+            numpy.isnan(c[('dm',0,0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+
+
+class TwophaseDarcy_compressible_split_pressure(TwophaseDarcy_split_pressure_base):
+    """Total flow conservation equation in a split compressible
+    fractional flow formulation Right now, the options are
+
+    compressibility for the non-wetting phase (compressibleN) :
+    compressiblityFlag=1
+    
+    compressibility for both phases but with the slight compressiblity
+    assumption (spatial density gradients are negligible)
+    compressiblityFlag=2
+
+    """
+    # Saturation equation
+
+    # .. math::
+
+    #     \begin{eqnarray}
+    #     \label{eq:2p-c-ff-mb-w}
+    #     \pd{m_w}{t} + \deld\left(\vec f_w - \ten{a}_{w}\grad \phi_w \right) + r_w &=& 0
+    #     \end{eqnarray}
+    #     and total flow conservation equation
+    #     \begin{eqnarray}
+    #     \label{eq:2p-c-ff-mb-m}
+    #     \pd{m_m}{t} + \deld\left(\vec f_m - \ten{a}_m \grad \phi_m \right) + r_m &=& 0
+    #     \end{eqnarray}
+
+    #     \begin{table}[ht]
+    #     \caption{Coefficient definitions for compressible two-phase fractional flow formulation flow, \eqn{2p-c-ff-mb-w} and \eqn{2p-c-ff-mb-m}
+    #     \label{tab:2p-c-ff-coef-1}
+    #     }
+    #     \begin{tabular}{cc}
+    #     \hline
+    #     Var. & Def. \\
+    #     \hline
+    #     $u_w$ & $S_w $ \\
+    #     $u_n$ & $\psi_w $ \\
+    #     $\phi_w$ & $\psi_c$ \\
+    #     $\phi_m$ & $\psi_w$  \\
+    #     $m_w$ & $\theta_s \rho_{w}S_w$  \\
+    #     $m_m$ & $\theta_s \rho_{w}S_w + \theta_s\rho_{n}(1-S_w)$  \\
+    #     $\vec f_w^{\dagger}$ & $\gvec{\sigma}_t F_w - \ten{K}_s\lambda_wF_n\left(b\rho_n - \rho_w\right)\vec g_u$  \\
+    #     $\vec f_m^{\dagger}$ &$-\ten{K}_s\lambda_tF_n\grad \psi_c + \ten{K}_s\vec g\lambda_t\left[\rho_w + F_n\left(b\rho_n - \rho_w\right)\right]$\\
+    #     $\ten a_{w,w}^{\dagger}$ & $-\lambda_wF_n \ten{K}_{s}$ \\
+    #     $\ten a_{m,m}^{\dagger}$ & $\lambda_t \ten{K}_{s}$ \\
+    #     \hline
+    #     $F_i $ & $\lambda_i/\lambda_t $, $i=w,n$  \\
+    #     $\grad \psi_c $ & $\od{\psi_c}{S_w}\grad S_w $  \\
+    #     $\gvec {\sigma}_t$ & $\gvec \sigma_w + \gvec \sigma_n$\\
+    #     \hline
+    #     \multicolumn{2}{l}
+    #     {$\dagger$ : $\rho_i \equiv 1$, $\lambda_i= k_{r,i}/\hat{\mu}_{i}$ for slight compressibility assumption}
+    #     \end{tabular}
+    #     \end{table}
+
+    #  Here :math:`S_i` is the saturation for each phase, :math:`\varrho_{i}` is the
+    #  density and :math:`\varrho_{i,0}` is a reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+
+    # and
+
+    # .. math::
+
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+    #    \lambda_i= \rho k_{r,i}/\hat{\mu}_{i}
+    #    \lambda_t= \lambda_n + \lambda_w
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #   r_m = r_m(\vec x,t)
+
+    # """
+#    TODO:
+#
+#      Figure out if really need to evaluate potential interpolation points
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_slightCompressible_split_sd_pressure_het_matType
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_compressibleN_split_sd_pressure_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_slightCompressible_split_sd_pressure_het_matType = staticmethod(twophaseDarcy_slightCompressible_split_sd_pressure_het_matType)
+    twophaseDarcy_compressibleN_split_sd_pressure_het_matType = staticmethod(twophaseDarcy_compressibleN_split_sd_pressure_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nSatModel=1,
+                 compressibilityFlag=2,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_split_pressure_base.__init__(self,
+                                                   nd=nd,
+                                                   dimensionless_gravity=dimensionless_gravity,
+                                                   density_w=density_w,
+                                                   density_n=density_n,
+                                                   viscosity_w=viscosity_w,
+                                                   viscosity_n=viscosity_n,
+                                                   density_w_parameters=density_w_parameters,
+                                                   density_n_parameters=density_n_parameters,
+                                                   psk_model=psk_model,
+                                                   nMaterialTypes=nMaterialTypes,
+                                                   nSatModel=nSatModel,
+                                                   diagonal_conductivity=diagonal_conductivity,
+                                                   swConstant=swConstant,
+                                                   capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        self.compressibilityFlag=compressibilityFlag
+        variableNames=['psi_w']
+        #
+        mass      = {0:{0:'nonlinear'}}
+        advection = {0:{0:'nonlinear'}}
+        hamiltonian={}
+        diffusion = {0:{0: {0:'nonlinear'}}}
+        potential = {0:{0: 'u'}}
+        reaction  = {0:{0:'linear'}}
+        if self.compressibilityFlag == 2:
+            advection = {0:{0:'linear'}}
+            diffusion = {0:{0: {0:'linear'}}}
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         self.nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+    def evaluate(self,t,c):
+        if c[('u',0)].shape == self.q_s_w.shape:
+            materialTypes = self.materialTypes_q
+            s_w = self.q_s_w
+            grad_psic = self.q_grad_psic
+            c['psi_n']= numpy.copy(self.q_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ebqe_s_w.shape:
+            materialTypes = self.materialTypes_ebqe
+            s_w = self.ebqe_s_w
+            grad_psic = self.ebqe_grad_psic
+            c['psi_n']= numpy.copy(self.ebqe_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ip_s_w.shape:
+            c['psi_n']= numpy.copy(self.ip_psic)
+            c['psi_n'] += c[('u',0)]
+            #mwf hack 04/03/09 skip
+            return
+            materialTypes = self.materialTypes_ip
+            s_w = self.ip_s_w
+            grad_psic = self.ip_grad_psic
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        else:
+            assert c[('u',0)].shape == self.ebq_s_w.shape
+            materialTypes = self.materialTypes_ebq
+            s_w = self.ebq_s_w
+            grad_psic = self.ebq_grad_psic
+            c['psi_n']= numpy.copy(self.ebq_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        assert self.rwork_psk is not None
+        if self.compressibilityFlag == 2:
+            self.twophaseDarcy_slightCompressible_split_sd_pressure_het_matType(self.psk_types[self.psk_model],
+                                                                                  self.density_types[self.density_w_model],
+                                                                                  self.density_types[self.density_n_model],
+                                                                                  self.sdInfo[(0,0)][0],
+                                                                                  self.sdInfo[(0,0)][1],
+                                                                                  materialTypes,
+                                                                                  self.muw,
+                                                                                  self.mun,
+                                                                                  self.omega_types,
+                                                                                  self.Ksw_types,
+                                                                                  self.b,
+                                                                                  self.capillaryDiffusionScaling,
+                                                                                  self.rwork_psk,self.iwork_psk,
+                                                                                  self.rwork_psk_tolerances,
+                                                                                  self.rwork_density_w,
+                                                                                  self.rwork_density_n,
+                                                                                  self.g[:self.nd],
+                                                                                  s_w,
+                                                                                  c[('u',0)],
+                                                                                  c['psi_n'],
+                                                                                  grad_psic,
+                                                                                  c[('m',0)],
+                                                                                  c[('dm',0,0)],
+                                                                                  c[('f',0)],
+                                                                                  c[('a',0,0)])
+
+        else:
+            self.twophaseDarcy_compressibleN_split_sd_pressure_het_matType(self.psk_types[self.psk_model],
+                                                                           self.density_types[self.density_w_model],
+                                                                           self.density_types[self.density_n_model],
+                                                                           self.sdInfo[(0,0)][0],
+                                                                           self.sdInfo[(0,0)][1],
+                                                                           materialTypes,
+                                                                           self.muw,
+                                                                           self.mun,
+                                                                           self.omega_types,
+                                                                           self.Ksw_types,
+                                                                           self.b,
+                                                                           self.capillaryDiffusionScaling,
+                                                                           self.rwork_psk,self.iwork_psk,
+                                                                           self.rwork_psk_tolerances,
+                                                                           self.rwork_density_w,
+                                                                           self.rwork_density_n,
+                                                                           self.g[:self.nd],
+                                                                           s_w,
+                                                                           c[('u',0)],
+                                                                           c['psi_n'],
+                                                                           grad_psic,
+                                                                           c[('m',0)],
+                                                                           c[('dm',0,0)],
+                                                                           c[('f',0)],
+                                                                           c[('a',0,0)])
+
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    s_w,
+                                    vol_frac_w,
+                                    vol_frac_n)
+        #mwf debug
+        if (numpy.isnan(c[('m',0)]).any() or
+            numpy.isnan(c[('dm',0,0)]).any() or
+            numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('f',0)]).any() or
+            numpy.isnan(c[('u',0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        if c[('u',0)].shape == self.q_s_w.shape:
+            c['Ks']=c[('a',0,0)][:,:,0]
+
+
+class TwophaseDarcy_compressible_split_saturation(TwophaseDarcy_split_saturation_base):
+    """Aqueous phase mass conservation equation (saturation equation) in a
+    compressible fractional flow formulation
+
+    Right now, the options are
+
+    compressibility for the non-wetting phase (compressibleN) :
+    compressiblityFlag=1
+    
+    compressibility for both phases but with the slight compressiblity
+    assumption (spatial density gradients are negligible)
+    compressiblityFlag=2
+
+    """
+    # Saturation equation
+
+    # .. math::
+
+    #     \begin{eqnarray}
+    #     \label{eq:2p-c-ff-mb-w}
+    #     \pd{m_w}{t} + \deld\left(\vec f_w - \ten{a}_{w}\grad \phi_w \right) + r_w &=& 0
+    #     \end{eqnarray}
+
+    # and total flow conservation equation
+
+    # .. math::
+    #     \begin{eqnarray}
+    #     \label{eq:2p-c-ff-mb-m}
+    #     \pd{m_m}{t} + \deld\left(\vec f_m - \ten{a}_m \grad \phi_m \right) + r_m &=& 0
+    #     \end{eqnarray}
+
+    #     \begin{table}[ht]
+    #     \caption{Coefficient definitions for compressible two-phase fractional flow formulation flow, \eqn{2p-c-ff-mb-w} and \eqn{2p-c-ff-mb-m}
+    #     \label{tab:2p-c-ff-coef-1}
+    #     }
+    #     \begin{tabular}{cc}
+    #     \hline
+    #     Var. & Def. \\
+    #     \hline
+    #     $u_w$ & $S_w $ \\
+    #     $u_n$ & $\psi_w $ \\
+    #     $\phi_w$ & $\psi_c$ \\
+    #     $\phi_m$ & $\psi_w$  \\
+    #     $m_w$ & $\theta_s \rho_{w}S_w$  \\
+    #     $m_m$ & $\theta_s \rho_{w}S_w + \theta_s\rho_{n}(1-S_w)$  \\
+    #     $\vec f_w^{\dagger}$ & $\gvec{\sigma}_t F_w - \ten{K}_s\lambda_wF_n\left(b\rho_n - \rho_w\right)\vec g_u$  \\
+    #     $\vec f_m^{\dagger}$ &$-\ten{K}_s\lambda_tF_n\grad \psi_c + \ten{K}_s\vec g\lambda_t\left[\rho_w + F_n\left(b\rho_n - \rho_w\right)\right]$\\
+    #     $\ten a_{w,w}^{\dagger}$ & $-\lambda_wF_n \ten{K}_{s}$ \\
+    #     $\ten a_{m,m}^{\dagger}$ & $\lambda_t \ten{K}_{s}$ \\
+    #     \hline
+    #     $F_i $ & $\lambda_i/\lambda_t $, $i=w,n$  \\
+    #     $\grad \psi_c $ & $\od{\psi_c}{S_w}\grad S_w $  \\
+    #     $\gvec {\sigma}_t$ & $\gvec \sigma_w + \gvec \sigma_n$\\
+    #     \hline
+    #     \multicolumn{2}{l}
+    #     {$\dagger$ : $\rho_i \equiv 1$, $\lambda_i= k_{r,i}/\hat{\mu}_{i}$ for slight compressibility assumption}
+    #     \end{tabular}
+    #     \end{table}
+
+    #  Here :math:`S_i` is the saturation for each phase, :math:`\varrho_{i}` is the density and
+    #  :math:`\varrho_{i,0}` is a reference value
+
+    #  (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+
+    # and
+
+    # .. math::
+
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+    #    \lambda_i= \rho k_{r,i}/\hat{\mu}_{i}
+    #    \lambda_t= \lambda_n + \lambda_w
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #     r_m = r_m(\vec x,t)
+
+    # """
+#    TODO:
+#
+#      Figure out if really need to evaluate potential interpolation points
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_slightCompressible_split_sd_saturation_het_matType
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_compressibleN_split_sd_saturation_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_slightCompressible_split_sd_saturation_het_matType = staticmethod(twophaseDarcy_slightCompressible_split_sd_saturation_het_matType)
+    twophaseDarcy_compressibleN_split_sd_saturation_het_matType = staticmethod(twophaseDarcy_compressibleN_split_sd_saturation_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nPressModel=0,
+                 compressibilityFlag=2,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_split_saturation_base.__init__(self,
+                                                     nd=nd,
+                                                     dimensionless_gravity=dimensionless_gravity,
+                                                     density_w=density_w,
+                                                     density_n=density_n,
+                                                     viscosity_w=viscosity_w,
+                                                     viscosity_n=viscosity_n,
+                                                     density_w_parameters=density_w_parameters,
+                                                     density_n_parameters=density_n_parameters,
+                                                     psk_model=psk_model,
+                                                     nMaterialTypes=nMaterialTypes,
+                                                     nPressModel=nPressModel,
+                                                     diagonal_conductivity=diagonal_conductivity,
+                                                     qScalarConstant=qScalarConstant,
+                                                     capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                     advectionScaling=advectionScaling)
+
+        self.compressibilityFlag=compressibilityFlag
+        variableNames=['s_w']
+        mass      = {0:{0:'linear'}}
+        advection = {0:{0:'nonlinear'}}
+        hamiltonian={}
+        diffusion = {0:{0:{0:'nonlinear'}}}
+        potential = {0:{0: 'nonlinear'}}
+        reaction  = {0:{0:'linear'}}
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         self.nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+    def evaluate(self,t,c):
+        if c[('f',0)].shape == self.q_q_t.shape:
+            materialTypes = self.materialTypes_q
+            q_t = self.q_q_t
+            psiw = self.q_psiw
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+        elif c[('f',0)].shape == self.ebqe_q_t.shape:
+            materialTypes = self.materialTypes_ebqe
+            q_t = self.ebqe_q_t
+            psiw = self.ebqe_psiw
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('f',0)].shape == self.ip_q_t.shape:
+            materialTypes = self.materialTypes_ip
+            q_t = self.ip_q_t
+            psiw = self.ip_psiw
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        else:
+            assert c[('f',0)].shape == self.ebq_q_t.shape
+            materialTypes = self.materialTypes_ebq
+            q_t = self.ebq_q_t
+            psiw = self.ebq_psiw
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        assert self.rwork_psk is not None
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        if self.compressibilityFlag == 2:
+            self.twophaseDarcy_slightCompressible_split_sd_saturation_het_matType(self.psk_types[self.psk_model],
+                                                                                  self.density_types[self.density_w_model],
+                                                                                  self.density_types[self.density_n_model],
+                                                                                  self.sdInfo[(0,0)][0],
+                                                                                  self.sdInfo[(0,0)][1],
+                                                                                  materialTypes,
+                                                                                  self.muw,
+                                                                                  self.mun,
+                                                                                  self.omega_types,
+                                                                                  self.Ksw_types,
+                                                                                  self.b,
+                                                                                  self.capillaryDiffusionScaling,
+                                                                                  self.advectionScaling,
+                                                                                  self.rwork_psk,self.iwork_psk,
+                                                                                  self.rwork_psk_tolerances,
+                                                                                  self.rwork_density_w,
+                                                                                  self.rwork_density_n,
+                                                                                  self.g[:self.nd],
+                                                                                  q_t,
+                                                                                  psiw,
+                                                                                  c[('u',0)],
+                                                                                  c[('m',0)],
+                                                                                  c[('dm',0,0)],
+                                                                                  c[('phi',0)],
+                                                                                  c[('dphi',0,0)],
+                                                                                  c[('f',0)],
+                                                                                  c[('df',0,0)],
+                                                                                  c[('a',0,0)],
+                                                                                  c[('da',0,0,0)])
+        else:
+            self.twophaseDarcy_compressibleN_split_sd_saturation_het_matType(self.psk_types[self.psk_model],
+                                                                             self.density_types[self.density_w_model],
+                                                                             self.density_types[self.density_n_model],
+                                                                             self.sdInfo[(0,0)][0],
+                                                                             self.sdInfo[(0,0)][1],
+                                                                             materialTypes,
+                                                                             self.muw,
+                                                                             self.mun,
+                                                                             self.omega_types,
+                                                                             self.Ksw_types,
+                                                                             self.b,
+                                                                             self.capillaryDiffusionScaling,
+                                                                             self.advectionScaling,
+                                                                             self.rwork_psk,self.iwork_psk,
+                                                                             self.rwork_psk_tolerances,
+                                                                             self.rwork_density_w,
+                                                                             self.rwork_density_n,
+                                                                             self.g[:self.nd],
+                                                                             q_t,
+                                                                             psiw,
+                                                                             c[('u',0)],
+                                                                             c[('m',0)],
+                                                                             c[('dm',0,0)],
+                                                                             c[('phi',0)],
+                                                                             c[('dphi',0,0)],
+                                                                             c[('f',0)],
+                                                                             c[('df',0,0)],
+                                                                             c[('a',0,0)],
+                                                                             c[('da',0,0,0)])
+
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    c[('u',0)],
+                                    vol_frac_w,
+                                    vol_frac_n)
+        #material types fi
+        #mwf debug
+        if (numpy.isnan(c[('da',0,0,0)]).any() or
+            numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('phi',0)]).any() or
+            numpy.isnan(c[('dphi',0,0)]).any() or
+            numpy.isnan(c[('df',0,0)]).any() or
+            numpy.isnan(c[('f',0)]).any() or
+            numpy.isnan(c[('u',0)]).any() or
+            numpy.isnan(c[('m',0)]).any() or
+            numpy.isnan(c[('dm',0,0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+
+###########
+class TwophaseDarcy_split_pp_pressure_base(TwophaseDarcyFlow_base):
+    """Base class for 'pressure' or total flow conservation equation in
+    fractional flow formulations. This
+
+    The primary functionality of the base class is to handle
+    synchronization with a 'saturation' model to get the saturation,
+    :math:`S_w`, and capillary pressure (head), :math:`\\psi_c`, variables
+
+    This version would allow for capillary pressure to be unknown for
+    saturation equation
+
+    """
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcyFlow_base.__init__(self,
+                                        nd=nd,
+                                        dimensionless_gravity=dimensionless_gravity,
+                                        density_w=density_w,
+                                        density_n=density_n,
+                                        viscosity_w=viscosity_w,
+                                        viscosity_n=viscosity_n,
+                                        density_w_parameters=density_w_parameters,
+                                        density_n_parameters=density_n_parameters,
+                                        psk_model=psk_model,
+                                        nMaterialTypes=nMaterialTypes,
+                                        diagonal_conductivity=diagonal_conductivity)
+
+        self.nc=1
+        self.nd=nd
+        #
+        self.nSatModel=nSatModel
+        #for debugging
+        self.swConstant=swConstant
+        self.capillaryDiffusionScaling=capillaryDiffusionScaling
+    def attachModels(self,modelList):
+        if self.nSatModel is None:
+            print('Warning TwophaseDarcy_split_pressure_base nSatModel is None returning in attachModels')
+            return
+        #not ideal, but need a way to force nonlinear potential to be evaluated in saturation model
+        modelList[self.nSatModel].calculateElementCoefficients()
+        self.q_s_w   = modelList[self.nSatModel].q['sw']
+        self.ebqe_s_w = modelList[self.nSatModel].ebqe['sw']
+        if 'sw' in modelList[self.nSatModel].ebq:
+            self.ebq_s_w = modelList[self.nSatModel].ebq['sw']
+        self.q_grad_psic   = modelList[self.nSatModel].q[('grad(phi)',0)]
+        self.ebqe_grad_psic = modelList[self.nSatModel].ebqe[('grad(phi)',0)]
+        if ('grad(phi)',0) in modelList[self.nSatModel].ebq:
+            self.ebq_grad_psic = modelList[self.nSatModel].ebq[('grad(phi)',0)]
+        self.q_psic   = modelList[self.nSatModel].q[('phi',0)]
+        self.ebqe_psic= modelList[self.nSatModel].ebqe[('phi',0)]
+        if ('phi',0) in modelList[self.nSatModel].ebq:
+            self.ebq_psic = modelList[self.nSatModel].ebq[('phi',0)]
+        assert ('phi',0) in modelList[self.nSatModel].phi_ip
+        assert self.ip_psic.shape ==  modelList[self.nSatModel].phi_ip[('phi',0)].shape
+        self.ip_psic = modelList[self.nSatModel].phi_ip[('phi',0)]
+
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseDarcyFlow_base.initializeElementQuadrature(self,t,cq)
+        #set up dummy values in case we're not running the other model
+        self.q_s_w   = numpy.zeros(cq[('u',0)].shape,'d')
+        self.q_s_w[:] = self.swConstant
+        for i in range(len(self.q_s_w.flat)//2,len(self.q_s_w.flat)):
+            self.q_s_w.flat[i] = 1.0e-4
+        self.q_grad_psic   = numpy.zeros(cq[('f',0)].shape,'d')
+        self.q_psic        = numpy.zeros(cq[('u',0)].shape,'d')
+        cq['psi_n'] = numpy.zeros(cq[('u',0)].shape,'d')
+        cq[('dpsi_n',0)] = numpy.ones(cq[('u',0)].shape,'d')
+
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseDarcyFlow_base.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        #set up dummy values in case we're not running the other model
+        self.ebq_s_w = numpy.zeros(cebq[('u',0)].shape,'d')
+        self.ebq_s_w.fill(self.swConstant)
+        self.ebq_grad_psic = numpy.zeros(cebq[('f',0)].shape,'d')
+        self.ebq_psic = numpy.zeros(cebq[('u',0)].shape,'d')
+        if ('u',0) in cebq:
+            cebq['psi_n'] = numpy.zeros(cebq[('u',0)].shape,'d')
+            cebq[('dpsi_n',0)] = numpy.ones(cebq[('u',0)].shape,'d')
+        if ('u',0) in cebq_global:
+            cebq_global['psi_n'] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+            cebq_global[('dpsi_n',0)] = numpy.ones(cebq_global[('u',0)].shape,'d')
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseDarcyFlow_base.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        #set up dummy values in case we're not running the other model
+        self.ebqe_s_w = numpy.zeros(cebqe[('u',0)].shape,'d')
+        self.ebqe_s_w[:]=self.swConstant
+        self.ebqe_grad_psic = numpy.zeros(cebqe[('f',0)].shape,'d')
+        self.ebqe_psic = numpy.zeros(cebqe[('u',0)].shape,'d')
+        cebqe['psi_n'] = numpy.zeros(cebqe[('u',0)].shape,'d')
+        cebqe[('dpsi_n',0)] = numpy.ones(cebqe[('u',0)].shape,'d')
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        TwophaseDarcyFlow_base.initializeGeneralizedInterpolationPointQuadrature(self,t,cip)
+        self.ip_grad_psic = numpy.zeros(cip[('f',0)].shape,'d')
+        self.ip_psic = numpy.zeros(cip[('u',0)].shape,'d')
+        cip['psi_n'] = numpy.zeros(cip[('u',0)].shape,'d')
+        cip[('dpsi_n',0)] = numpy.ones(cip[('u',0)].shape,'d')
+
+#
+class TwophaseDarcy_split_pp_saturation_base(TwophaseDarcyFlow_base):
+    """Base class for aqueous phase mass conservation equation
+    (saturation equation) in a fractional flow formulation.
+
+    The primary responsibility of the base class is to handle
+    synchronization with the 'pressure' equation to get the total flow
+    velocity variable, :math:`q_t`, and aqueous phase pressure head, :math:`psi_w`
+
+    """
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 density_w_parameters=TwophaseDarcyFlow_base.default_density_w_parameters,
+                 density_n_parameters=TwophaseDarcyFlow_base.default_density_n_parameters,
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nPressModel=0,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcyFlow_base.__init__(self,
+                                        nd=nd,
+                                        dimensionless_gravity=dimensionless_gravity,
+                                        density_w=density_w,
+                                        density_n=density_n,
+                                        viscosity_w=viscosity_w,
+                                        viscosity_n=viscosity_n,
+                                        density_w_parameters=density_w_parameters,
+                                        density_n_parameters=density_n_parameters,
+                                        psk_model=psk_model,
+                                        nMaterialTypes=nMaterialTypes,
+                                        diagonal_conductivity=diagonal_conductivity)
+
+        self.nc=1
+        self.nd=nd
+        self.nPressModel=nPressModel
+        #for debugging
+        self.qScalarConstant=1.0
+        self.capillaryDiffusionScaling=capillaryDiffusionScaling
+        self.advectionScaling=advectionScaling
+    def attachModels(self,modelList):
+        if self.nPressModel is None:
+            print('Warning TwophaseDarcy_split_saturation_base nPressModel is None returning in attachModels')
+            return
+        self.flowModel = modelList[self.nPressModel]
+        #
+        self.q_q_t    = modelList[self.nPressModel].q[('velocity',0)]
+        self.ebqe_q_t  = modelList[self.nPressModel].ebqe[('velocity',0)]
+        if ('velocity',0) in modelList[self.nPressModel].ebq:
+            self.ebq_q_t  = modelList[self.nPressModel].ebq[('velocity',0)]
+        #do we really need other model values for q_t in potential calculation?
+        assert self.ip_psiw.shape == modelList[self.nPressModel].phi_ip[('u',0)].shape
+        self.ip_psiw = modelList[self.nPressModel].phi_ip[('u',0)]
+        self.q_psiw    = modelList[self.nPressModel].q[('u',0)]
+        self.ebqe_psiw = modelList[self.nPressModel].ebqe[('u',0)]
+        if ('u',0) in modelList[self.nPressModel].ebq:
+            self.ebq_psiw = modelList[self.nPressModel].ebq[('u',0)]
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseDarcyFlow_base.initializeElementQuadrature(self,t,cq)
+        #set up dummy values in case we're not running the other model
+        self.q_q_t   = numpy.zeros(cq[('f',0)].shape,'d')
+        self.q_q_t[:] = self.qScalarConstant
+        self.q_psiw   = numpy.ones(cq[('u',0)].shape,'d')
+        cq['sw'] = numpy.zeros(cq[('u',0)].shape,'d')
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseDarcyFlow_base.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        #set up dummy values in case we're not running the other model
+        self.ebq_q_t = numpy.zeros(cebq[('f',0)].shape,'d')
+        self.ebq_q_t[:] = self.qScalarConstant
+        self.ebq_psiw = numpy.ones(cebq[('u',0)].shape,'d')
+        if ('u',0) in cebq:
+            cebq['sw'] = numpy.zeros(cebq[('u',0)].shape,'d')
+        if ('u',0) in cebq_global:
+            cebq_global['sw'] = numpy.zeros(cebq_global[('u',0)].shape,'d')
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseDarcyFlow_base.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        #set up dummy values in case we're not running the other model
+        self.ebqe_q_t = numpy.zeros(cebqe[('f',0)].shape,'d')
+        self.ebqe_q_t[:] = self.qScalarConstant
+        self.ebqe_psiw = numpy.ones(cebqe[('u',0)].shape,'d')
+        cebqe['sw'] = numpy.zeros(cebqe[('u',0)].shape,'d')
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        TwophaseDarcyFlow_base.initializeGeneralizedInterpolationPointQuadrature(self,t,cip)
+        #set up dummy values in case we're not running the other model
+        self.ip_q_t = numpy.zeros(cip[('f',0)].shape,'d')
+        self.ip_q_t[:] = self.qScalarConstant
+        self.ip_psiw = numpy.ones(cip[('u',0)].shape,'d')
+        cip['sw'] = numpy.zeros(cip[('u',0)].shape,'d')
+
+class TwophaseDarcy_incompressible_split_pp_pressure(TwophaseDarcy_split_pp_pressure_base):
+    """Total flow conservation equation in an incompressible fractional
+    flow formulation
+
+    """
+    # Saturation equation
+
+    # .. math::
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-w}
+    #     \pd{m_w}{t} + \deld\left(\vec f_w - \ten{a}_{w}\grad \phi_w \right) + r_w &=& 0
+    #     \end{eqnarray}
+    #     and total flow conservation equation
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-m}
+    #     \deld\left(\vec f_m - \ten{a}_m \grad \phi_m \right) + r_m &=& 0
+    #     \end{eqnarray}
+
+    #     \begin{table}[ht]
+    #     \caption{Coefficient definitions for Two-phase flow, \eqn{2p-ff-mb-w} and \eqn{2p-ff-mb-m}
+    #     \label{tab:2p-ff-coef-1}
+    #     }
+    #     \begin{tabular}{cc}
+    #     \hline
+    #     Var. & Def. \\
+    #     \hline
+    #     $u_w$ & $S_w $ \\
+    #     $u_n$ & $\psi_w $ \\
+    #     $\phi_w$ & $\psi_c$ \\
+    #     $\phi_m$ & $\psi_w$  \\
+    #     $m_w$ & $\theta_s \rho_{w}S_w$  \\
+    #     $\vec f_w$ & $\gvec{\sigma}_t F_w - \ten{K}_s\lambda_wF_n\left(b\rho_n - \rho_w\right)\vec g_u$  \\
+    #     $\vec f_m$ &$-\ten{K}_s\lambda_tF_n\grad \psi_c + \ten{K}_s\vec g\lambda_t\left[\rho_w + F_n\left(b\rho_n - \rho_w\right)\right]$\\
+    #     $\ten a_{w,w}$ & $-\lambda_wF_n \ten{K}_{s}$ \\
+    #     $\ten a_{m,m}$ & $\lambda_t \ten{K}_{s}$ \\
+    #     \hline
+    #     $F_i $ & $\lambda_i/\lambda_t $, $i=w,n$  \\
+    #     $\grad \psi_c $ & $\od{\psi_c}{S_w}\grad S_w $  \\
+    #     $\gvec {\sigma}_t$ & $\gvec \sigma_w + \gvec \sigma_n$\\
+    #     \hline
+    #     \end{tabular}
+    #     \end{table}
+
+    #  Here :math:`S_i` is the saturation for each phase,
+    #  :math:`\varrho_{i}` is the density and :math:`\varrho_{i,0}` is a
+    #  reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+
+    # and
+
+    # .. math::
+
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+
+    #     r_m = r_m(\vec x,t)
+
+    # """
+#    TODO:
+#
+#      Figure out if really need to evaluate potential interpolation points
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_incompressible_split_sd_pressure_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_incompressible_split_sd_pressure_het_matType = staticmethod(twophaseDarcy_incompressible_split_sd_pressure_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_split_pp_pressure_base.__init__(self,
+                                                      nd=nd,
+                                                      dimensionless_gravity=dimensionless_gravity,
+                                                      density_w=density_w,
+                                                      density_n=density_n,
+                                                      viscosity_w=viscosity_w,
+                                                      viscosity_n=viscosity_n,
+                                                      psk_model=psk_model,
+                                                      nMaterialTypes=nMaterialTypes,
+                                                      nSatModel=nSatModel,
+                                                      diagonal_conductivity=diagonal_conductivity,
+                                                      swConstant=swConstant,
+                                                      capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        variableNames=['psi_w']
+        #these are only nonlinear for compressible flow
+        mass      = {}
+        advection = {0:{0:'linear'}}
+        hamiltonian={}
+        diffusion = {0:{0: {0:'linear'}}}
+        potential = {0:{0: 'u'}}
+        reaction  = {0:{0:'linear'}}
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         self.nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+    def evaluate(self,t,c):
+        if c[('u',0)].shape == self.q_s_w.shape:
+            materialTypes = self.materialTypes_q
+            s_w = self.q_s_w
+            grad_psic = self.q_grad_psic
+
+            c['psi_n']= numpy.copy(self.q_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+            #mwf debug
+            #import pdb
+            #pdb.set_trace()
+            #for eN in range(c['x'].shape[0]):
+            #    for k in range(c['x'].shape[1]):
+            #        if (1.25 <= c['x'][eN,k,0] and c['x'][eN,k,0] <= 2.25 and
+            #            1.25 <= c['x'][eN,k,1] and c['x'][eN,k,1] <= 1.5):
+                        #mwf major hack to test initialization
+                        #grad_psic[eN,k,0] = 0.0
+                        #grad_psic[eN,k,1] = 1.0
+            #
+            #            print "split press eval inside lens eN=%s k=%s x=%s grad_psiw= %s grad_psic= %s s_w= %s " % (eN,k,c['x'][eN,k],c[('grad(u)',0)][eN,k],grad_psic[eN,k],s_w[eN,k])
+            #        else:
+            #            print "split press eval outside lens eN=%s k=%s x=%s grad_psiw= %s grad_psic= %s s_w= %s " % (eN,k,c['x'][eN,k],c[('grad(u)',0)][eN,k],grad_psic[eN,k],s_w[eN,k])
+
+            #import pdb
+            #pdb.set_trace()
+        elif c[('u',0)].shape == self.ebqe_s_w.shape:
+            materialTypes = self.materialTypes_ebqe
+            s_w = self.ebqe_s_w
+            grad_psic = self.ebqe_grad_psic
+
+            c['psi_n']= numpy.copy(self.ebqe_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('u',0)].shape == self.ip_psic.shape:
+            c['psi_n']= numpy.copy(self.ip_psic)
+            c['psi_n'] += c[('u',0)]
+            return
+        else:
+            assert c[('u',0)].shape == self.ebq_s_w.shape
+            materialTypes = self.materialTypes_ebq
+            s_w = self.ebq_s_w
+            grad_psic = self.ebq_grad_psic
+
+            c['psi_n']= numpy.copy(self.ebq_psic)
+            c['psi_n'] += c[('u',0)]
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        assert self.rwork_psk is not None
+        #mwf debug
+
+        self.twophaseDarcy_incompressible_split_sd_pressure_het_matType(self.psk_types[self.psk_model],
+                                                                        self.sdInfo[(0,0)][0],
+                                                                        self.sdInfo[(0,0)][1],
+                                                                        materialTypes,
+                                                                        self.muw,
+                                                                        self.mun,
+                                                                        self.omega_types,
+                                                                        self.Ksw_types,
+                                                                        self.b,
+                                                                        self.capillaryDiffusionScaling,
+                                                                        self.rwork_psk,self.iwork_psk,
+                                                                        self.rwork_psk_tolerances,
+                                                                        self.rwork_density_w,
+                                                                        self.rwork_density_n,
+                                                                        self.g[:self.nd],
+                                                                        s_w,
+                                                                        grad_psic,
+                                                                        c[('f',0)],
+                                                                        c[('a',0,0)])
+
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    s_w,
+                                    vol_frac_w,
+                                    vol_frac_n)
+        #mwf debug
+        if (numpy.isnan(c[('a',0,0)]).any() or
+            numpy.isnan(c[('f',0)]).any() or
+            numpy.isnan(c[('u',0)]).any()):
+            pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        if c[('u',0)].shape == self.q_s_w.shape:
+            c['Ks']=c[('a',0,0)][:,:,0]
+
+#
+class TwophaseDarcy_incompressible_split_pp_saturation(TwophaseDarcy_split_pp_saturation_base):
+    """Aqueous phase mass conservation equation (saturation equation) in
+    an incompressible fractional flow formulation
+
+    """
+    # Saturation equation
+
+    # .. math::
+
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-w}
+    #     \pd{m_w}{t} + \deld\left(\vec f_w - \ten{a}_{w}\grad \phi_w \right) + r_w &=& 0
+    #     \end{eqnarray}
+    #     and total flow conservation equation
+    #     \begin{eqnarray}
+    #     \label{eq:2p-ff-mb-m}
+    #     \deld\left(\vec f_m - \ten{a}_m \grad \phi_m \right) + r_m &=& 0
+    #     \end{eqnarray}
+
+    #     \begin{table}[ht]
+    #     \caption{Coefficient definitions for Two-phase flow, \eqn{2p-ff-mb-w} and \eqn{2p-ff-mb-m}
+    #     \label{tab:2p-ff-coef-1}
+    #     }
+    #     \begin{tabular}{cc}
+    #     \hline
+    #     Var. & Def. \\
+    #     \hline
+    #     $u_w$ & $S_w $ \\
+    #     $u_n$ & $\psi_w $ \\
+    #     $\phi_w$ & $\psi_c$ \\
+    #     $\phi_m$ & $\psi_w$  \\
+    #     $m_w$ & $\theta_s \rho_{w}S_w$  \\
+    #     $\vec f_w$ & $\gvec{\sigma}_t F_w - \ten{K}_s\lambda_wF_n\left(b\rho_n - \rho_w\right)\vec g_u$  \\
+    #     $\vec f_m$ &$-\ten{K}_s\lambda_tF_n\grad \psi_c + \ten{K}_s\vec g\lambda_t\left[\rho_w + F_n\left(b\rho_n - \rho_w\right)\right]$\\
+    #     $\ten a_{w,w}$ & $-\lambda_wF_n \ten{K}_{s}$ \\
+    #     $\ten a_{m,m}$ & $\lambda_t \ten{K}_{s}$ \\
+    #     \hline
+    #     $F_i $ & $\lambda_i/\lambda_t $, $i=w,n$  \\
+    #     $\grad \psi_c $ & $\od{\psi_c}{S_w}\grad S_w $  \\
+    #     $\gvec {\sigma}_t$ & $\gvec \sigma_w + \gvec \sigma_n$\\
+    #     \hline
+    #     \end{tabular}
+    #     \end{table}
+
+    #  Here :math:`S_i` is the saturation for each phase, :math:`\varrho_{i}` is the density and
+    #  :math:`\varrho_{i,0}` is a reference value
+
+    # (normalized) mass flux for each phase is
+
+    # .. math::
+
+    #    \vec \sigma_i = - \ten{a}_{i}\grad \phi_i,    i=w,n
+
+    # and
+
+    # .. math::
+
+    #    \psi_{i} = p_{i}/|\vec g|\rho_{w,0}
+    #    b        = \varrho_{n,0}/\varrho_{w,0}
+    #    \hat{mu}_{i} = \mu_i/\mu_{w}
+
+    # for the pressure of each phase, p_i, and we have the capillary pressure relation
+
+    # .. math::
+
+    #    \psi_{c} = \psi_{n} - \psi_{w}
+
+    # The dependent variables are :math:`S_w`, and :math:`\psi_w`
+
+    # Note :math:`S_n = 1-S_w`
+
+    # needs to be implemented
+
+    # .. math::
+    
+    #     r_m = r_m(\vec x,t)
+    
+    # """
+#    TODO:
+#
+#      Figure out if really need to evaluate potential interpolation points
+    from proteus.cTwophaseDarcyCoefficients import twophaseDarcy_incompressible_split_pp_sd_saturation_het_matType
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    twophaseDarcy_incompressible_split_pp_sd_saturation_het_matType = staticmethod(twophaseDarcy_incompressible_split_pp_sd_saturation_het_matType)
+    def __init__(self,
+                 nd=1,
+                 dimensionless_gravity=[-1.0],
+                 density_w=998.2, #Water kg/m^3
+                 density_n=1.205, #Air   kg/m^3
+                 viscosity_w=8.9e-4, #Water kg/m s
+                 viscosity_n=1.81e-5,#Air kg/ m s
+                 psk_model='VGM',
+                 nMaterialTypes=1,
+                 nPressModel=0,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_split_pp_saturation_base.__init__(self,
+                                                        nd=nd,
+                                                        dimensionless_gravity=dimensionless_gravity,
+                                                        density_w=density_w,
+                                                        density_n=density_n,
+                                                        viscosity_w=viscosity_w,
+                                                        viscosity_n=viscosity_n,
+                                                        psk_model=psk_model,
+                                                        nMaterialTypes=nMaterialTypes,
+                                                        nPressModel=nPressModel,
+                                                        diagonal_conductivity=diagonal_conductivity,
+                                                        qScalarConstant=qScalarConstant,
+                                                        capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                        advectionScaling=advectionScaling)
+
+        variableNames=['psi_c']
+        mass      = {0:{0:'nonlinear'}}
+        advection = {0:{0:'nonlinear'}}
+        hamiltonian={}
+        diffusion = {0:{0:{0:'nonlinear'}}}
+        potential = {0:{0: 'nonlinear'}}
+        reaction  = {0:{0:'linear'}}
+
+        if self.diagonal_conductivity:
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd+1,dtype='i'),
+                                             numpy.arange(self.nd,dtype='i'))}
+
+        else: #full
+            sparseDiffusionTensors = {(0,0):(numpy.arange(self.nd**2+1,step=self.nd,dtype='i'),
+                                             numpy.array([list(range(self.nd)) for row in range(self.nd)],dtype='i'))}
+
+
+        TC_base.__init__(self,
+                         self.nc,
+                         mass,
+                         advection,
+                         diffusion,
+                         potential,
+                         reaction,
+                         hamiltonian,
+                         variableNames,
+                         sparseDiffusionTensors = sparseDiffusionTensors,
+                         useSparseDiffusion = True)
+    def evaluate(self,t,c):
+        if c[('f',0)].shape == self.q_q_t.shape:
+            materialTypes = self.materialTypes_q
+            q_t = self.q_q_t
+            psiw = self.q_psiw
+            vol_frac_w = self.q[('vol_frac',0)]
+            vol_frac_n = self.q[('vol_frac',1)]
+        elif c[('f',0)].shape == self.ebqe_q_t.shape:
+            materialTypes = self.materialTypes_ebqe
+            q_t = self.ebqe_q_t
+            psiw = self.ebqe_psiw
+            vol_frac_w = self.ebqe[('vol_frac',0)]
+            vol_frac_n = self.ebqe[('vol_frac',1)]
+        elif c[('f',0)].shape == self.ip_q_t.shape:
+            materialTypes = self.materialTypes_ip
+            q_t = self.ip_q_t
+            psiw = self.ip_psiw
+            vol_frac_w = self.ip[('vol_frac',0)]
+            vol_frac_n = self.ip[('vol_frac',1)]
+        else:
+            assert c[('f',0)].shape == self.ebq_q_t.shape
+            materialTypes = self.materialTypes_ebq
+            q_t = self.ebq_q_t
+            psiw = self.ebq_psiw
+            vol_frac_w = self.ebq[('vol_frac',0)]
+            vol_frac_n = self.ebq[('vol_frac',1)]
+        assert self.rwork_psk is not None
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.twophaseDarcy_incompressible_split_pp_sd_saturation_het_matType(self.psk_types[self.psk_model],
+                                                                             self.sdInfo[(0,0)][0],
+                                                                             self.sdInfo[(0,0)][1],
+                                                                             materialTypes,
+                                                                             self.muw,
+                                                                             self.mun,
+                                                                             self.omega_types,
+                                                                             self.Ksw_types,
+                                                                             self.b,
+                                                                             self.capillaryDiffusionScaling,
+                                                                             self.advectionScaling,
+                                                                             self.rwork_psk,self.iwork_psk,
+                                                                             self.rwork_psk_tolerances,
+                                                                             self.rwork_density_w,
+                                                                             self.rwork_density_n,
+                                                                             self.g[:self.nd],
+                                                                             q_t,
+                                                                             c['sw'],
+                                                                             c[('u',0)],
+                                                                             c[('m',0)],
+                                                                             c[('dm',0,0)],
+                                                                             c[('phi',0)],
+                                                                             c[('dphi',0,0)],
+                                                                             c[('f',0)],
+                                                                             c[('df',0,0)],
+                                                                             c[('a',0,0)],
+                                                                             c[('da',0,0,0)])
+
+        self.twophaseDarcy_vol_frac(materialTypes,
+                                    self.omega_types,
+                                    c['sw'],
+                                    vol_frac_w,
+                                    vol_frac_n)
+
+########################################
+#begin classes for specific psk models
+########################################
+class IncompressibleFractionalFlowPressureMualemVanGenuchten(TwophaseDarcy_incompressible_split_pressure):
+    """Total flow equation coefficients for incompressible flow assuming
+    Mualem-Van Genuchten psk's
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_incompressible_split_pressure.__init__(self,
+                                                             nd=nd,
+                                                             dimensionless_gravity=dimensionless_gravity,
+                                                             density_w=density_w,
+                                                             density_n=density_n,
+                                                             viscosity_w=viscosity_w,
+                                                             viscosity_n=viscosity_n,
+                                                             psk_model='VGM',
+                                                             nMaterialTypes=len(thetaR_types),
+                                                             nSatModel=nSatModel,
+                                                             diagonal_conductivity=diagonal_conductivity,
+                                                             swConstant=swConstant,
+                                                             capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types,
+                              vg_alpha_types=vgm_alpha_types,
+                              vg_m_types=vgm_m_types)
+
+#
+class IncompressibleFractionalFlowSaturationMualemVanGenuchten(TwophaseDarcy_incompressible_split_saturation):
+    """Saturation equation coefficients for incompressible flow assuming
+    Mualem-Van Genuchten psk's
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nPressModel=1,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_incompressible_split_saturation.__init__(self,
+                                                               nd=nd,
+                                                               dimensionless_gravity=dimensionless_gravity,
+                                                               density_w=density_w,
+                                                               density_n=density_n,
+                                                               viscosity_w=viscosity_w,
+                                                               viscosity_n=viscosity_n,
+                                                               psk_model='VGM',
+                                                               nMaterialTypes=len(thetaR_types),
+                                                               nPressModel=nPressModel,
+                                                               diagonal_conductivity=diagonal_conductivity,
+                                                               qScalarConstant=qScalarConstant,
+                                                               capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                               advectionScaling=advectionScaling)
+
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types,
+                              vg_alpha_types=vgm_alpha_types,
+                              vg_m_types=vgm_m_types)
+
+
+class IncompressibleFractionalFlowSaturationMualemVanGenuchtenSplitAdvDiff(IncompressibleFractionalFlowSaturationMualemVanGenuchten):
+    """Saturation equation coefficients for incompressible flow assuming
+    Mualem-Van Genuchten psk's and splitting of advection and
+    capillary diffusion terms
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nPressModel=1,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0,
+                 satModelIndex_me=1,
+                 satModelIndex_other=2):
+        IncompressibleFractionalFlowSaturationMualemVanGenuchten.__init__(self,
+                                                                          nd,
+                                                                          Ksw_types,
+                                                                          vgm_n_types,
+                                                                          vgm_alpha_types,
+                                                                          thetaR_types,
+                                                                          thetaSR_types,
+                                                                          dimensionless_gravity,
+                                                                          density_w,
+                                                                          density_n,
+                                                                          viscosity_w,
+                                                                          viscosity_n,
+                                                                          nPressModel=nPressModel,
+                                                                          diagonal_conductivity=diagonal_conductivity,
+                                                                          vgm_small_eps=vgm_small_eps,
+                                                                          vgm_ns_del=vgm_ns_del,
+                                                                          qScalarConstant=qScalarConstant,
+                                                                          capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                                          advectionScaling=advectionScaling)
+        self.satModelIndex_other=satModelIndex_other
+        self.satModelIndex_me   =satModelIndex_me
+        self.satModel_me = None
+        self.satModel_other=None
+        self.variableNames=['s_w_%s' % self.satModelIndex_me]
+        self.u_ip = {}
+    def attachModels(self,modelList):
+        IncompressibleFractionalFlowSaturationMualemVanGenuchten.attachModels(self,modelList)
+        if 0 <= self.satModelIndex_me and self.satModelIndex_me < len(modelList):
+            self.satModel_me = modelList[self.satModelIndex_me]
+            #interpolation points on physical mesh for this models fem space
+            self.u_ip['x']    = self.satModel_me.u[0].femSpace.updateInterpolationPoints()
+            #value of other models solution at this models interpolation points
+            self.u_ip[('u_other',0)]= numpy.zeros((self.satModel_me.mesh.nElements_global,
+                                                   self.satModel_me.u[0].femSpace.referenceFiniteElement.interpolationConditions.nQuadraturePoints),
+                                                  'd')
+        if 0 <= self.satModelIndex_other and self.satModelIndex_other < len(modelList):
+            self.satModel_other = modelList[self.satModelIndex_other]
+            #other model's saturation trial functions at this models interpolation points
+            self.u_ip[('v_other',0)] = numpy.zeros((self.satModel_me.mesh.nElements_global,
+                                                    self.satModel_me.u[0].femSpace.referenceFiniteElement.interpolationConditions.nQuadraturePoints,
+                                                    self.satModel_other.nDOF_trial_element[0]),
+                                                   'd')
+            self.satModel_other.u[0].femSpace.getBasisValues(self.satModel_me.u[0].femSpace.referenceFiniteElement.interpolationConditions.quadraturePointArray,
+                                                             self.u_ip[('v_other',0)])
+
+    def preStep(self,t,firstStep=False):
+        if self.satModel_other is not None:# and self.satModelIndex_me != 1:#mwf hack
+            #todo tLast is getting messed up
+            #tLastSave =self.satModel_me.timeIntegration.tLast
+            #todo need to do make sure mass conserved, handle projection from cg to dg correctly
+            #todo ExplicitRK is getting messed up here, going twice as fast
+            logEvent("Incomp.FracFlowSatAdvDiff preStep t= %s model %s setting its solution from model %s " % (t,self.satModel_me,self.satModel_other),level=2)
+            #if self.satModelIndex_me != 1:#mwf hack
+            self.satModel_other.u[0].getValues(self.u_ip[('v_other',0)],
+                                               self.u_ip[('u_other',0)])
+            #mwf hack to test mass conservation
+            #for eN in range(self.u_ip[('u_other',0)].shape[0]):
+            #    uAvg = numpy.sum(self.u_ip[('u_other',0)][eN])/float(self.u_ip[('u_other',0)].shape[1])
+            #    self.u_ip[('u_other',0)][eN].fill(uAvg)
+            #import pdb
+            #pdb.set_trace()
+            self.satModel_me.u[0].projectFromInterpolationConditions(self.u_ip[('u_other',0)])
+            self.satModel_me.calculateCoefficients()
+            self.satModel_me.calculateElementResidual()
+            #this doesn't work either?
+            self.satModel_me.timeIntegration.initializeTimeHistory(resetFromDOF=True)
+            #only effects lagging of stabilization and shock-capturing
+            self.satModel_me.updateTimeHistory(t,resetFromDOF=True)
+
+            #now do again because of subgrid error lagging
+            #\todo modify subgrid error lagging so this won't be necessary
+            self.satModel_me.calculateCoefficients()
+            self.satModel_me.calculateElementResidual()
+            #self.satModel_me.timeIntegration.updateTimeHistory(resetFromDOF=True)
+            self.satModel_me.timeIntegration.resetTimeHistory(resetFromDOF=True)
+            self.satModel_me.updateTimeHistory(t,resetFromDOF=True)
+            #mwf hack tLast is getting messed up
+            #self.satModel_me.timeIntegration.tLast = tLastSave
+            copyInstructions = {'copy_uList':True,
+                                'uList_model':self.satModelIndex_other}
+            copyInstructions = {'reset_uList':True}
+            #print "advDiff satModel_me= %s after \n u_me= %s " % (self.satModelIndex_me,
+            #                                                      self.satModel_me.u[0].dof)
+            #
+
+            return copyInstructions
+        else:
+            return {}
+
+#
+class CompressibleFractionalFlowPressureMualemVanGenuchten(TwophaseDarcy_compressible_split_pressure):
+    """Total flow equation coefficients for slight compressible flow
+    assuming Mualem-Van Genuchten psk's
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 density_w_parameters,
+                 density_n_parameters,
+                 nSatModel=1,
+                 compressibilityFlag=2,#2 slight-compressiblity for N,W, 1 -- compressiblity in N only
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_compressible_split_pressure.__init__(self,
+                                                           nd=nd,
+                                                           dimensionless_gravity=dimensionless_gravity,
+                                                           density_w=density_w,
+                                                           density_n=density_n,
+                                                           viscosity_w=viscosity_w,
+                                                           viscosity_n=viscosity_n,
+                                                           density_w_parameters=density_w_parameters,
+                                                           density_n_parameters=density_n_parameters,
+                                                           psk_model='VGM',
+                                                           nMaterialTypes=len(thetaR_types),
+                                                           nSatModel=nSatModel,
+                                                           compressibilityFlag=compressibilityFlag,
+                                                           diagonal_conductivity=diagonal_conductivity,
+                                                           swConstant=swConstant,
+                                                           capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types,
+                              vg_alpha_types=vgm_alpha_types,
+                              vg_m_types=vgm_m_types)
+
+
+#
+class CompressibleFractionalFlowSaturationMualemVanGenuchten(TwophaseDarcy_compressible_split_saturation):
+    """Saturation equation coefficients for slightly compressible flow
+    assuming Mualem-Van Genuchten psk's
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 density_w_parameters,
+                 density_n_parameters,
+                 nPressModel=1,
+                 compressibilityFlag=2,#2 slight-compressiblity for N,W, 1 -- compressiblity in N only
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_compressible_split_saturation.__init__(self,
+                                                             nd=nd,
+                                                             dimensionless_gravity=dimensionless_gravity,
+                                                             density_w=density_w,
+                                                             density_n=density_n,
+                                                             viscosity_w=viscosity_w,
+                                                             viscosity_n=viscosity_n,
+                                                             density_w_parameters=density_w_parameters,
+                                                             density_n_parameters=density_n_parameters,
+                                                             psk_model='VGM',
+                                                             nMaterialTypes=len(thetaR_types),
+                                                             nPressModel=nPressModel,
+                                                             compressibilityFlag=compressibilityFlag,
+                                                             diagonal_conductivity=diagonal_conductivity,
+                                                             qScalarConstant=qScalarConstant,
+                                                             capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                             advectionScaling=advectionScaling)
+
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types,
+                              vg_alpha_types=vgm_alpha_types,
+                              vg_m_types=vgm_m_types)
+
+#
+class IncompressibleFractionalFlowPressureSimplePSKs(TwophaseDarcy_incompressible_split_pressure):
+    """Total flow equation coefficients for incompressible flow assuming
+    'simp' quadratic rel-perm, linear capillary pressure psk relations
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_incompressible_split_pressure.__init__(self,
+                                                             nd=nd,
+                                                             dimensionless_gravity=dimensionless_gravity,
+                                                             density_w=density_w,
+                                                             density_n=density_n,
+                                                             viscosity_w=viscosity_w,
+                                                             viscosity_n=viscosity_n,
+                                                             psk_model='simp',
+                                                             nMaterialTypes=len(thetaR_types),
+                                                             nSatModel=nSatModel,
+                                                             diagonal_conductivity=diagonal_conductivity,
+                                                             swConstant=swConstant,
+                                                             capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        for input in [thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types)
+
+
+#
+class IncompressibleFractionalFlowSaturationSimplePSKs(TwophaseDarcy_incompressible_split_saturation):
+    """Saturation equation coefficients for incompressible flow assuming
+    'simp' quadratic rel-perm, linear capillary pressure psk relations
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nPressModel=1,
+                 diagonal_conductivity=True,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_incompressible_split_saturation.__init__(self,
+                                                               nd=nd,
+                                                               dimensionless_gravity=dimensionless_gravity,
+                                                               density_w=density_w,
+                                                               density_n=density_n,
+                                                               viscosity_w=viscosity_w,
+                                                               viscosity_n=viscosity_n,
+                                                               psk_model='simp',
+                                                               nMaterialTypes=len(thetaR_types),
+                                                               nPressModel=nPressModel,
+                                                               diagonal_conductivity=diagonal_conductivity,
+                                                               qScalarConstant=qScalarConstant,
+                                                               capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                               advectionScaling=advectionScaling)
+
+        for input in [thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types)
+
+
+
+
+class PressurePressureIncompressibleFractionalFlowPressureMualemVanGenuchten(TwophaseDarcy_incompressible_split_pp_pressure):
+    """Total flow equation coefficients for incompressible flow assuming
+    Mualem-Van Genuchten psk's
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nSatModel=1,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 swConstant=1.0,
+                 capillaryDiffusionScaling=1.0):
+        TwophaseDarcy_incompressible_split_pp_pressure.__init__(self,
+                                                                nd=nd,
+                                                                dimensionless_gravity=dimensionless_gravity,
+                                                                density_w=density_w,
+                                                                density_n=density_n,
+                                                                viscosity_w=viscosity_w,
+                                                                viscosity_n=viscosity_n,
+                                                                psk_model='VGM',
+                                                                nMaterialTypes=len(thetaR_types),
+                                                                nSatModel=nSatModel,
+                                                                diagonal_conductivity=diagonal_conductivity,
+                                                                swConstant=swConstant,
+                                                                capillaryDiffusionScaling=capillaryDiffusionScaling)
+
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types,
+                              vg_alpha_types=vgm_alpha_types,
+                              vg_m_types=vgm_m_types)
+
+#
+class PressurePressureIncompressibleFractionalFlowSaturationMualemVanGenuchten(TwophaseDarcy_incompressible_split_pp_saturation):
+    """Saturation equation coefficients for incompressible flow assuming
+    Mualem-Van Genuchten psk's
+
+    """
+    def __init__(self,
+                 nd,
+                 Ksw_types,
+                 vgm_n_types,
+                 vgm_alpha_types,
+                 thetaR_types,
+                 thetaSR_types,
+                 dimensionless_gravity,
+                 density_w,
+                 density_n,
+                 viscosity_w,
+                 viscosity_n,
+                 nPressModel=1,
+                 diagonal_conductivity=True,
+                 vgm_small_eps=1.0e-16,
+                 vgm_ns_del=1.0e-8,
+                 #for debugging
+                 qScalarConstant=1.0,
+                 capillaryDiffusionScaling=1.0,
+                 advectionScaling=1.0):
+        TwophaseDarcy_incompressible_split_pp_saturation.__init__(self,
+                                                                  nd=nd,
+                                                                  dimensionless_gravity=dimensionless_gravity,
+                                                                  density_w=density_w,
+                                                                  density_n=density_n,
+                                                                  viscosity_w=viscosity_w,
+                                                                  viscosity_n=viscosity_n,
+                                                                  psk_model='VGM',
+                                                                  nMaterialTypes=len(thetaR_types),
+                                                                  nPressModel=nPressModel,
+                                                                  diagonal_conductivity=diagonal_conductivity,
+                                                                  qScalarConstant=qScalarConstant,
+                                                                  capillaryDiffusionScaling=capillaryDiffusionScaling,
+                                                                  advectionScaling=advectionScaling)
+
+        for input in [vgm_n_types,vgm_alpha_types,thetaR_types,thetaSR_types]:
+            assert len(input)==self.nMaterialTypes
+
+        vgm_m_types    = 1.0-1.0/vgm_n_types
+        thetaS_types   = thetaSR_types + thetaR_types
+        Sw_max_types   = numpy.ones((self.nMaterialTypes,),'d')
+        Sw_min_types   = thetaR_types/thetaS_types
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.psk_tolerances['VGM']['eps_small']=vgm_small_eps
+        self.psk_tolerances['VGM']['ns_del']   =vgm_ns_del
+        self.setMaterialTypes(Ksw_types=Ksw_types,
+                              omega_types=thetaS_types,
+                              Sw_max_types=Sw_max_types,
+                              Sw_min_types=Sw_min_types,
+                              vg_alpha_types=vgm_alpha_types,
+                              vg_m_types=vgm_m_types)
 
 ########################################
 #Single-phase species transport

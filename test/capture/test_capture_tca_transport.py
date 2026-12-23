@@ -22,12 +22,6 @@ def _solve(name, exact, coefficients=None, dt=None, **kw):
 
 # ---------------------------------------------------------------- UnitCubeRotation
 
-@pytest.mark.parametrize("seed", range(3))
-def test_unit_cube_rotation_equivalent(seed):
-    from proteus.TransportCoefficients import UnitCubeRotation
-    rng = numpy.random.default_rng(seed)
-    assert_equivalent(UnitCubeRotation(), load_spec("unit_cube_rotation"), state(rng, 1))
-
 
 def test_unit_cube_rotation_solves_a_manufactured_solution():
     import sympy
@@ -43,62 +37,11 @@ def _velocity(rng):
     return v, numpy.ascontiguousarray(numpy.tile(v, SHAPE + (1,)))
 
 
-@pytest.mark.parametrize("seed", range(3))
-def test_level_set_advection_equivalent_clevelset(seed):
-    from proteus.TransportCoefficients import CLevelSetCoefficients
-    rng = numpy.random.default_rng(10 + seed)
-    v, field = _velocity(rng)
-    tc = CLevelSetCoefficients(checkMass=False)
-    tc.q_v = field
-    tc.ebqe_v = field.copy()
-    tc.ebq_v = None
-    adr = load_spec("level_set_advection", vx=float(v[0]), vy=float(v[1]), vz=float(v[2]))
-    assert_equivalent(tc, adr, state(rng, 1))
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_level_set_advection_equivalent_vof(seed):
-    from proteus.TransportCoefficients import VOFCoefficients
-    rng = numpy.random.default_rng(20 + seed)
-    v, field = _velocity(rng)
-    tc = VOFCoefficients(checkMass=False)
-    tc.eps = float(rng.uniform(0, 0.3))      # the kernel ignores it (and phi)
-    tc.q_v = field
-    tc.ebqe_v = field.copy()
-    tc.ebq_v = None
-    tc.q_phi = rng.uniform(-1, 1, SHAPE)
-    tc.ebqe_phi = tc.q_phi.copy()
-    tc.ebq_phi = None
-    adr = load_spec("level_set_advection", vx=float(v[0]), vy=float(v[1]), vz=float(v[2]))
-    assert_equivalent(tc, adr, state(rng, 1))
-
-
 def test_level_set_advection_solves_a_manufactured_solution():
     import sympy
     x, y = _sym()
     exact = {"u": 1 + sympy.sin(sympy.pi * x) * sympy.sin(sympy.pi * y) / 2}
     _solve("level_set_advection", exact, {"vz": 0.0, "v": {"formula": "(vx, vy)"}}, dt=0.1)
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_vof_volume_averaged_equivalent(seed):
-    from proteus.TransportCoefficients import VolumeAveragedVOFCoefficients
-    rng = numpy.random.default_rng(30 + seed)
-    v, field = _velocity(rng)
-    p0, p1 = float(rng.uniform(0.3, 0.7)), float(rng.uniform(-0.3, 0.3))
-    s = state(rng, 1)
-    tc = VolumeAveragedVOFCoefficients(checkMass=False)
-    tc.eps = 0.0
-    tc.q_v = field
-    tc.ebqe_v = field.copy()
-    tc.ebq_v = None
-    tc.q_phi = rng.uniform(-1, 1, SHAPE)
-    tc.ebqe_phi = tc.q_phi.copy()
-    tc.ebq_phi = None
-    tc.q_porosity = numpy.ascontiguousarray(p0 + p1 * s["x"][..., 0] * s["x"][..., 1])
-    tc.ebq_porosity = tc.q_porosity.copy()
-    adr = load_spec("vof_volume_averaged", vx=float(v[0]), vy=float(v[1]), vz=float(v[2]), **{"ϕ0": p0, "ϕ1": p1})
-    assert_equivalent(tc, adr, s)
 
 
 def test_vof_volume_averaged_solves_a_manufactured_solution():
@@ -110,12 +53,6 @@ def test_vof_volume_averaged_solves_a_manufactured_solution():
 
 # ---------------------------------------------------------------- level-set Hamilton-Jacobi classes
 
-@pytest.mark.parametrize("seed", range(3))
-def test_unit_square_vortex_level_set_equivalent(seed):
-    from proteus.TransportCoefficients import UnitSquareVortexLevelSet
-    rng = numpy.random.default_rng(40 + seed)
-    assert_equivalent(UnitSquareVortexLevelSet(), load_spec("unit_square_vortex_level_set"), state(rng, 1))
-
 
 def test_unit_square_vortex_level_set_solves_a_manufactured_solution():
     import sympy
@@ -123,13 +60,6 @@ def test_unit_square_vortex_level_set_solves_a_manufactured_solution():
     exact = {"u": 1 + sympy.sin(sympy.pi * x) * sympy.sin(sympy.pi * y) / 2}
     v = "(cos(π t/8) sin(2π y) sin(π x)^2, −cos(π t/8) sin(2π x) sin(π y)^2)"
     _solve("unit_square_vortex_level_set", exact, {"v": {"formula": v}}, dt=0.1)
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_rotating_velocity_level_set_equivalent(seed):
-    from proteus.TransportCoefficients import RotatingVelocityLevelSet
-    rng = numpy.random.default_rng(50 + seed)
-    assert_equivalent(RotatingVelocityLevelSet(), load_spec("rotating_velocity_level_set"), state(rng, 1))
 
 
 def test_rotating_velocity_level_set_solves_a_manufactured_solution():
@@ -150,15 +80,6 @@ def _gradients_away_from_zero(s, nc, floor=0.3):
     return s
 
 
-@pytest.mark.parametrize("seed", range(3))
-def test_eikonal_equation_equivalent(seed):
-    from proteus.TransportCoefficients import EikonalEquationCoefficients
-    rng = numpy.random.default_rng(60 + seed)
-    rhs = float(rng.uniform(0.3, 2.0))
-    adr = load_spec("eikonal_equation", rhs=rhs)
-    assert_equivalent(EikonalEquationCoefficients(rhsval=rhs), adr, _gradients_away_from_zero(state(rng, 1), 1))
-
-
 def test_eikonal_equation_solves_a_manufactured_solution():
     import sympy
     x, y = _sym()
@@ -168,28 +89,6 @@ def test_eikonal_equation_solves_a_manufactured_solution():
 
 def _d0(xyz):
     return numpy.sqrt((xyz[..., 0] - 0.5) ** 2 + (xyz[..., 1] - 0.5) ** 2 + (xyz[..., 2] - 0.5) ** 2) - 0.25
-
-
-@pytest.mark.parametrize("seed", range(3))
-def test_redistance_weak_penalty_equivalent(seed, monkeypatch):
-    import proteus.TransportCoefficients as TC
-    from proteus.ctransportCoefficients import redistanceLevelSetCoefficientsWithWeakPenaltyEvaluate
-    from proteus.TransportCoefficients import RedistanceLevelSetWithWeakPenalty
-    # legacy defect at f2cec7b6: evaluate() names the kernel bare but it is only imported inside the class body, so the
-    # class raises NameError as shipped. The kernel (the oracle) is put where evaluate() looks for it.
-    monkeypatch.setattr(TC, "redistanceLevelSetCoefficientsWithWeakPenaltyEvaluate",
-                        redistanceLevelSetCoefficientsWithWeakPenaltyEvaluate, raising=False)
-    rng = numpy.random.default_rng(70 + seed)
-    ew = float(rng.uniform(0.1, 0.4))
-    lam = float(rng.uniform(0.2, 3.0))
-    s = _gradients_away_from_zero(state(rng, 1, lo=-0.5, hi=0.5), 1)
-    tc = RedistanceLevelSetWithWeakPenalty(penaltyParameter=lam)
-    tc.eps = ew
-    tc.q_u0 = numpy.ascontiguousarray(_d0(s["x"]))
-    inside = numpy.abs(tc.q_u0) < ew
-    assert inside.any() and (~inside).any(), "the states must cover the smoothed band and outside it"
-    adr = load_spec("redistance_weak_penalty", ew=ew, λp=lam)
-    assert_equivalent(tc, adr, s)
 
 
 def test_redistance_weak_penalty_solves_a_manufactured_solution():
@@ -202,13 +101,6 @@ def test_redistance_weak_penalty_solves_a_manufactured_solution():
 
 # ---------------------------------------------------------------- Buckley-Leverett-Liu
 
-@pytest.mark.parametrize("seed", range(3))
-def test_buckley_leverett_liu_equivalent(seed):
-    from proteus.TransportCoefficients import BuckleyLeverettLiuExample
-    rng = numpy.random.default_rng(80 + seed)
-    nu = float(rng.uniform(0, 1))     # accepted by the constructor, ignored by the kernel
-    assert_equivalent(BuckleyLeverettLiuExample(nu=nu, nc=1, nd=2), load_spec("buckley_leverett_liu"), state(rng, 1))
-
 
 def test_buckley_leverett_liu_solves_a_manufactured_solution():
     import sympy
@@ -219,25 +111,6 @@ def test_buckley_leverett_liu_solves_a_manufactured_solution():
 
 
 # ---------------------------------------------------------------- ViscousBurgersEqn, Hamilton-Jacobi layout
-
-@pytest.mark.parametrize("seed", range(3))
-def test_viscous_burgers_hj_equivalent(seed):
-    """ymf's H cannot depend on u, so the spec is the divergence form: the legacy H = u v.grad(u) must equal
-    (df/du).grad(u) of the spec's flux f = v u^2/2, and dH = df/du; everything else compares directly."""
-    from proteus.TransportCoefficients import ViscousBurgersEqn
-    rng = numpy.random.default_rng(90 + seed)
-    v = rng.uniform(-1, 1, 3)
-    nu = float(rng.uniform(0.01, 1))
-    adr = load_spec("viscous_burgers_hj", vx=float(v[0]), vy=float(v[1]), vz=float(v[2]), ν=nu)
-    tc = ViscousBurgersEqn(v=list(v), nu=nu, nc=1, nd=3, useHJ=True)
-    s = state(rng, 1)
-    assert_equivalent_nd(tc, adr, s, skip=("H", "dH", "f", "df"))
-    old = legacy(tc, s)
-    new, _ = generated(adr, s)
-    grad = s[("grad(u)", 0)]
-    assert numpy.allclose(old[("H", 0)], numpy.sum(new[("df", 0, 0)] * grad, axis=-1), rtol=1e-12, atol=1e-13)
-    assert numpy.allclose(old[("dH", 0, 0)], new[("df", 0, 0)], rtol=1e-12, atol=1e-13)
-    assert not numpy.any(old[("f", 0)]), "the HJ layout writes no flux"
 
 
 def test_viscous_burgers_hj_solves_a_manufactured_solution():

@@ -19,11 +19,15 @@ _FLUXES = {name: cls for name, cls in vars(NumericalFlux).items()
 # loud refusal, kept: most of them have no periodic face pairing in their exterior fluxes, so accepting the argument
 # would only hide it. A class leaving this set must also pair periodic faces (NF_base.periodicBoundaryConditionsDictList).
 NO_PERIODIC_ARGUMENT = {
-    "Advection_DiagonalUpwind_Diffusion_IIPG", "Advection_DiagonalUpwind_Diffusion_NIPG",
-    "Advection_DiagonalUpwind_Diffusion_NIPG_exterior", "Advection_DiagonalUpwind_Diffusion_SIPG",
-    "Advection_DiagonalUpwind_Diffusion_SIPG_exterior", "ConstantAdvection_Diffusion_IIPG_exterior",
-    "ConstantAdvection_Diffusion_SIPG_exterior", "ConstantAdvection_exterior", "Curvature_exterior", "Diffusion_LDG",
-    "Richards_IIPG_exterior",
+    "Advection_DiagonalUpwind_Diffusion_IIPG", "Advection_DiagonalUpwind_Diffusion_LDG",
+    "Advection_DiagonalUpwind_Diffusion_NIPG", "Advection_DiagonalUpwind_Diffusion_NIPG_exterior",
+    "Advection_DiagonalUpwind_Diffusion_SIPG", "Advection_DiagonalUpwind_Diffusion_SIPG_exterior",
+    "ConstantAdvection_Diffusion_IIPG_exterior",
+    "ConstantAdvection_Diffusion_SIPG_exterior",
+    "ConstantAdvection_exterior", "Curvature_exterior", "DarcyFCFF_IIPG_exterior", "DarcyFCPP_IIPG_exterior",
+    "DarcyFC_IIPG_exterior", "DarcySplitPressure_IIPG_exterior", "Diffusion_LDG", "MixedDarcy_exterior",
+    "Richards_IIPG_exterior", "Richards_SIPG_exterior", "RusanovLDG", "RusanovNumericalFlux_Diagonal_Diffusion_IIPG",
+    "StokesP_Advection_DiagonalUpwind_Diffusion_IIPG_exterior",
 }
 
 

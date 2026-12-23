@@ -45,6 +45,8 @@ timeHistory.txt
 proteus/BoundaryConditions.cpp
 proteus/Isosurface.c
 proteus/WaveTools.cpp
+proteus/cSubsurfaceTransportCoefficients.cpp
+proteus/cTwophaseDarcyCoefficients.cpp
 proteus/canalyticalSolutions.c
 proteus/cfemIntegrals.c
 proteus/clapack.c
@@ -52,6 +54,7 @@ proteus/cmeshTools.cpp
 proteus/cnumericalFlux.c
 proteus/cpartitioning.cpp
 proteus/cpostprocessing.c
+proteus/cpskRelations.cpp
 proteus/cshockCapturing.c
 proteus/csmoothers.c
 proteus/csparsity.cpp

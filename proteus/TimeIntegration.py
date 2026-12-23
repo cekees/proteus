@@ -664,6 +664,7 @@ class FLCBDF(TI_base):
         for ci in range(self.nc): self.flcbdf[('u',ci)].lastStepErrorOk(self.transport.u[ci].dof)
         return OK
 
+
 class VBDF(TI_base):
     """
     Variable coefficient bdf's just first and second order
@@ -1899,9 +1900,235 @@ class DGlimiterP1Lagrange1d(object):
     #
 #DG P1 Lagrange 1d
 
+class DGlimiterP2Lagrange1d(object):
+    """
+    canonical (I hope) 1d DG limiting procedure when original
+    local approximation space has P2 Lagrange basis
+    """
+    from .ctimeIntegration import applyDGlimitingP1Lagrange1d
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDGlimitingP1Lagrange1d = staticmethod(applyDGlimitingP1Lagrange1d)
+    def __init__(self,mesh,nSpace,u,transport=None,limiterFlag=0):
+        self.mesh= mesh
+        self.nSpace = nSpace
+        self.nc = len(u)
+        self.femSpaceSolution = dict([(ci,u[ci].femSpace) for ci in range(self.nc)])
+
+        assert self.nSpace == 1, "1d only"
+        for ci in range(self.nc):
+            assert isinstance(self.femSpaceSolution[ci],FemTools.DG_AffineQuadraticOnSimplexWithNodalBasis), "DG P2 only"
+
+        self.femSpaceLimiting = dict([(ci,FemTools.DG_AffineLinearOnSimplexWithNodalBasis(self.mesh,nd=self.nSpace)) for ci in range(self.nc)])
+
+        self.l2gSolution = dict([(ci,self.femSpaceSolution[ci].dofMap.l2g) for ci in range(self.nc)]) #no longer same
+        self.l2gLimiting = dict([(ci,self.femSpaceLimiting[ci].dofMap.l2g) for ci in range(self.nc)])
+
+        self.ulim        = dict([(ci,FemTools.FiniteElementFunction(self.femSpaceLimiting[ci],name="ulim")) for ci in range(self.nc)])
+        self.dofout      = dict([(ci,numpy.zeros(self.ulim[ci].dof.shape,'d')) for ci in range(self.nc)])
+        self.tag         = numpy.zeros((self.mesh.nElements_global),'i')
+        self.initializeMeshInfo()
+        self.limiterFlag=limiterFlag
+    #
+    def initializeMeshInfo(self):
+        """
+
+        """
+        pass
+
+    def setFromOptions(self,nOptions):
+        """
+        """
+        if 'limiterFlag' in dir(nOptions):
+            self.limiterFlag = nOptions.limiterFlag
+    def projectToLimitedSpace(self,solndofs,ci=0):
+        """
+        project fem function from femSpaceSolution with dofs held in solndofs to
+        ulim which is DG_AffineQuadraticOnSimplexWithNodalBasis
+
+        nodal interpolant will not preserve mass necessarily
+        """
+        for eN in range(self.mesh.nElements_global):
+            x0   = self.mesh.nodeArray[self.mesh.elementNodesArray[eN,0],0]
+            x1   = self.mesh.nodeArray[self.mesh.elementNodesArray[eN,1],0]
+            dx   = x1-x0; du = solndofs[self.l2gSolution[ci][eN,1]]-solndofs[self.l2gSolution[ci][eN,0]]
+            uBar = (solndofs[self.l2gSolution[ci][eN,0]]+solndofs[self.l2gSolution[ci][eN,1]]+4.0*solndofs[self.l2gSolution[ci][eN,2]])/6.0 #simpson's rule
+            xbar = self.mesh.elementBarycentersArray[eN,0]
+            self.ulim[ci].dof[self.l2gLimiting[ci][eN,0]] = uBar + (x0-xbar)*du/dx
+            self.ulim[ci].dof[self.l2gLimiting[ci][eN,1]] = uBar + (x1-xbar)*du/dx
+
+
+    def projectFromLimitedSpace(self,solndofs,limdofs,tag,ci=0):
+        """
+        project to fem function from femSpaceSolution with dofs held in solndofs from
+        ulim which is DG_AffineQuadraticOnSimplexWithNodalBasis
+        Don't overwrite solution if tag == 1
+
+        start with nodal interpolant, since this will preserve mass
+        """
+        for eN in range(self.mesh.nElements_global):
+            if self.tag[eN] != 1:
+                solndofs[self.l2gSolution[ci][eN,0]]=limdofs[self.l2gLimiting[ci][eN,0]]
+                solndofs[self.l2gSolution[ci][eN,1]]=limdofs[self.l2gLimiting[ci][eN,1]]
+                solndofs[self.l2gSolution[ci][eN,2]]=0.5*(limdofs[self.l2gLimiting[ci][eN,0]]+
+                                                      limdofs[self.l2gLimiting[ci][eN,1]])
+    def applySlopeLimiting(self,uIn,uDofOut):
+        """
+        Apply limiting procedure directly using dofs
+        """
+        #now need a projection step
+        for ci in range(self.nc):
+            self.projectToLimitedSpace(uIn[ci].dof,ci)
+
+            #should be as before
+            self.applyDGlimitingP1Lagrange1d(self.mesh.elementNodesArray,
+                                             self.mesh.elementNeighborsArray,
+                                             self.mesh.nodeArray,
+                                             self.mesh.elementBarycentersArray,
+                                             self.l2gLimiting[ci],
+                                             self.tag,
+                                             self.ulim[ci].dof,
+                                             self.dofout[ci],
+                                             self.limiterFlag)
+        #
+            uDofOut[ci].flat[:] = uIn[ci].dof.flat[:] #so that can skip projection if limiting not done
+            self.projectFromLimitedSpace(uDofOut[ci],self.dofout[ci],self.tag,ci)
     #
 #DG P2 Lagrange 1d
 
+class DGlimiterPkMonomial1d(object):
+    """
+    canonical (I hope) 1d DG limiting procedure when original
+    local approximation space has Pk monomial basis
+    """
+    from .ctimeIntegration import applyDGlimitingP1Lagrange1d
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDGlimitingP1Lagrange1d = staticmethod(applyDGlimitingP1Lagrange1d)
+    def __init__(self,mesh,nSpace,u,transport=None,limiterFlag=0):
+        self.mesh   = mesh
+        self.nSpace = nSpace
+        self.nc = len(u)
+        self.limiterFlag=limiterFlag
+        self.femSpaceSolution = dict([(ci,u[ci].femSpace) for ci in range(self.nc)])
+
+        assert self.nSpace == 1, "1d only"
+        #change this to be variable order next
+        for ci in range(self.nc):
+            assert isinstance(self.femSpaceSolution[ci],FemTools.DG_AffinePolynomialsOnSimplexWithMonomialBasis), "DG Pk only"
+
+        self.femSpaceLimiting = dict([(ci,FemTools.DG_AffineLinearOnSimplexWithNodalBasis(self.mesh,nd=self.nSpace)) for ci in range(self.nc)])
+
+        self.l2gSolution = dict([(ci,self.femSpaceSolution[ci].dofMap.l2g) for ci in range(self.nc)]) #no longer same
+        self.l2gLimiting = dict([(ci,self.femSpaceLimiting[ci].dofMap.l2g) for ci in range(self.nc)])
+
+        self.ulim        = dict([(ci,FemTools.FiniteElementFunction(self.femSpaceLimiting[ci],name="ulim")) for ci in range(self.nc)])
+        self.dofout      = dict([(ci,numpy.zeros(self.ulim[ci].dof.shape,'d')) for ci in range(self.nc)])
+        self.tag         = numpy.zeros((self.mesh.nElements_global),'i')
+        ##build local mass matrix info on reference element
+        from . import LinearSolvers
+        quadraturePointArray = self.femSpaceSolution[0].referenceFiniteElement.interpolationConditions.quadraturePointArray
+        quadratureWeights    = self.femSpaceSolution[0].referenceFiniteElement.interpolationConditions.quadrature.weights
+        self.PkToP1 = numpy.zeros((self.femSpaceLimiting[0].referenceFiniteElement.localFunctionSpace.dim,
+                                   self.femSpaceSolution[0].referenceFiniteElement.localFunctionSpace.dim),'d')
+        self.P1mass = numpy.zeros((self.femSpaceLimiting[0].referenceFiniteElement.localFunctionSpace.dim,
+                                   self.femSpaceLimiting[0].referenceFiniteElement.localFunctionSpace.dim),'d')
+        self.PkmassLU = self.femSpaceSolution[0].referenceFiniteElement.interpolationConditions.LUV #already factored
+
+        v1 = [[v(p) for p in quadraturePointArray] for v in self.femSpaceLimiting[0].referenceFiniteElement.localFunctionSpace.basis]
+        vk = [[v(p) for p in quadraturePointArray] for v in self.femSpaceSolution[0].referenceFiniteElement.localFunctionSpace.basis]
+        for i,vi in enumerate(v1):
+            for j,vj in enumerate(vk):
+                for vik,vjk,w in zip(vi,vj,quadratureWeights):
+                    self.PkToP1[i,j] += vik*vjk*w
+            #go ahead and do p1 mass too
+            for j,vj in enumerate(v1):
+                for vik,vjk,w in zip(vi,vj,quadratureWeights):
+                    self.P1mass[i,j] += vik*vjk*w
+        #
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+        self.P1ToPk   = numpy.transpose(self.PkToP1)
+        self.P1massLU = LinearSolvers.LU(self.P1mass)
+        self.P1massLU.norm = l2Norm_local
+        self.P1massLU.prepare()
+        #hold for right hand sides
+        self.uk   = numpy.zeros((self.femSpaceSolution[0].referenceFiniteElement.localFunctionSpace.dim,),'d')
+        self.bk21 = numpy.zeros((self.femSpaceLimiting[0].referenceFiniteElement.localFunctionSpace.dim,),'d')
+        self.u1   = numpy.zeros((self.femSpaceLimiting[0].referenceFiniteElement.localFunctionSpace.dim,),'d')
+        self.b12k = numpy.zeros((self.femSpaceSolution[0].referenceFiniteElement.localFunctionSpace.dim,),'d')
+
+        self.initializeMeshInfo()
+    #
+    def initializeMeshInfo(self):
+        """
+
+        """
+        pass
+
+    def setFromOptions(self,nOptions):
+        """
+        """
+        if 'limiterFlag' in dir(nOptions):
+            self.limiterFlag = nOptions.limiterFlag
+    def projectToLimitedSpace(self,solndofs,ci=0):
+        """
+        project fem function from femSpaceSolution with dofs held in solndofs to
+        ulim which is DG_LinearQuadraticOnSimplexWithNodalBasis
+
+        try more or less generic L2 projection on reference element
+        """
+
+        for eN in range(self.mesh.nElements_global):
+            for k in range(self.l2gSolution[ci].shape[1]):
+                self.uk[k]=solndofs[self.l2gSolution[ci][eN,k]]
+            self.bk21 = numpy.dot(self.PkToP1,self.uk)
+            self.P1massLU.solve(self.u1,b=self.bk21)
+            for k in range(self.l2gLimiting[ci].shape[1]):
+                self.ulim[ci].dof[self.l2gLimiting[ci][eN,k]]=self.u1[k]
+        #eN
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+    def projectFromLimitedSpace(self,solndofs,limdofs,tag,ci):
+        """
+        project to fem function from femSpaceSolution with dofs held in solndofs from
+        ulim which is DG_AffineLinearOnSimplexWithNodalBasis
+        Don't overwrite solution if tag == 1
+
+        """
+        for eN in range(self.mesh.nElements_global):
+            if tag[eN] != 1: #assume solndofs set by default
+                for k in range(self.l2gLimiting[ci].shape[1]):
+                    self.u1[k]=limdofs[self.l2gLimiting[ci][eN,k]]
+                self.b12k = numpy.dot(self.P1ToPk,self.u1)
+                self.PkmassLU.solve(self.uk,b=self.b12k)
+                for k in range(self.l2gSolution[ci].shape[1]):
+                    solndofs[self.l2gSolution[ci][eN,k]]=self.uk[k]
+        #eN
+        #mwf debug
+        #import pdb
+        #pdb.set_trace()
+    def applySlopeLimiting(self,uIn,uDofOut):
+        """
+        Apply limiting procedure directly using dofs
+        """
+        for ci in range(self.nc):
+            #now need a projection step
+            self.projectToLimitedSpace(uIn[ci].dof,ci)
+
+            #should be as before
+            self.applyDGlimitingP1Lagrange1d(self.mesh.elementNodesArray,
+                                             self.mesh.elementNeighborsArray,
+                                             self.mesh.nodeArray,
+                                             self.mesh.elementBarycentersArray,
+                                             self.l2gLimiting[ci],
+                                             self.tag,
+                                             self.ulim[ci].dof,
+                                             self.dofout[ci],
+                                             self.limiterFlag)
+            #
+            uDofOut[ci].flat[:] = uIn[ci].dof.flat[:] #so that can skip projection if limiting not done
+            self.projectFromLimitedSpace(uDofOut[ci],self.dofout[ci],self.tag,ci)
     #
 #DG Pk Lagrange 1d
 
@@ -2091,6 +2318,101 @@ class CockburnNotesLimiter2d_base(UnstructuredLimiter_base):
         #self.alphas.flat[:] = 0.0
 #mwf debug
 from . import Comm
+class DGlimiterP1Lagrange2d(CockburnNotesLimiter2d_base):
+    """
+    apply standard, Cockburn RKDG limiter in 2d (maybe)
+    """
+    from .ctimeIntegration import applyCockburnDGlimiterP1Lagrange2d
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyCockburnDGlimiterP1Lagrange2d = staticmethod(applyCockburnDGlimiterP1Lagrange2d)
+    def __init__(self,mesh,nSpace,u,transport=None,nu=1.5,M=0.0):
+        CockburnNotesLimiter2d_base.__init__(self,mesh,nSpace)
+        self.nc = len(u)
+        self.femSpaceSolution= dict([(ci,u[ci].femSpace) for ci in range(self.nc)])
+
+        assert self.nSpace == 2, "2d only"
+        for ci in range(self.nc):
+            assert isinstance(self.femSpaceSolution[ci],FemTools.DG_AffineLinearOnSimplexWithNodalBasis), "DG P1 only"
+        self.limiter=lambda a,b : mminmod2(a,b,fct=M*mesh.h**2) #minmod
+        self.nu=nu
+        self.Mfact = M*mesh.h**2
+        self.l2gSolution = dict([(ci,self.femSpaceSolution[ci].dofMap.l2g) for ci in range(self.nc)]) #same for solution and limiting
+        self.l2gLimiting = self.l2gSolution
+        self.tag         = numpy.zeros((self.mesh.nElements_global),'i')
+        self.useC = True
+
+    def applySlopeLimiting(self,uIn,uDofOut):
+        for ci in range(self.nc):
+            if self.useC == True:
+                self.applyCockburnDGlimiterP1Lagrange2d(self.nu,self.Mfact,
+                                                        self.mesh.elementNeighborsArray,
+                                                        self.l2gLimiting[ci],
+                                                        self.tag,
+                                                        self.alphas,
+                                                        self.alphaNeighbors,
+                                                        uIn[ci].dof,
+                                                        uDofOut[ci])
+            else:
+                uDofIn = uIn[ci].dof
+                l2g = self.l2gLimiting[ci] #same as solution
+                deltaU  = numpy.zeros((self.mesh.nElementBoundaries_element),'d')
+                tdeltaU = numpy.zeros((self.mesh.nElementBoundaries_element),'d')
+                tag_eN    = numpy.zeros((self.mesh.nElementBoundaries_element),'i')
+                uMlim   = numpy.zeros((self.mesh.nElementBoundaries_element),'d')
+                uM      = numpy.zeros((self.mesh.nElementBoundaries_element),'d')
+                #for debugging
+                uavIn = 0.0; uavgOut = 0.0
+                for eN in range(self.mesh.nElements_global):
+                    uBar = (uDofIn[l2g[eN,0]]+uDofIn[l2g[eN,1]]+uDofIn[l2g[eN,2]])/3.0 #P1 2d
+                    uavgIn = uBar
+                    deltaU.fill(0.0)
+                    tdeltaU.fill(0.0)
+                    onBoundary = min(self.mesh.elementNeighborsArray[eN].flat) < 0
+                    if not onBoundary:
+                        for i in range(self.mesh.nElementBoundaries_element): #local faces
+                            #nodes on this face
+                            ip1= int(fmod(i+1,self.mesh.nElementBoundaries_element))
+                            ip2= int(fmod(i+2,self.mesh.nElementBoundaries_element))
+                            uM[i] = 0.5*(uDofIn[l2g[eN,ip1]]+uDofIn[l2g[eN,ip2]])
+                            eN1   = self.alphaNeighbors[eN,i,0]; eN2 = self.alphaNeighbors[eN,i,1]
+                            uBar1 = (uDofIn[l2g[eN1,0]]+uDofIn[l2g[eN1,1]]+uDofIn[l2g[eN1,2]])/3.0 #P1 2d
+                            uBar2 = (uDofIn[l2g[eN2,0]]+uDofIn[l2g[eN2,1]]+uDofIn[l2g[eN2,2]])/3.0 #P1 2d
+                            dUi = self.alphas[eN,i,0]*(uBar1-uBar)+self.alphas[eN,i,1]*(uBar2-uBar)
+                            deltaU[i],tag_eN[i] = self.limiter(uM[i]-uBar,self.nu*dUi)
+                            tdeltaU[i]  = deltaU[i]
+                        #i
+                    #on boundary
+                    sumUi = numpy.sum(deltaU)
+                    if abs(sumUi) > 1.0e-6:#need nondim tol
+                        posi = [max(0.0,deltaU[i]) for i in range(self.mesh.nElementBoundaries_element)]
+                        negi = [max(0.0,-deltaU[i]) for i in range(self.mesh.nElementBoundaries_element)]
+                        pos = sum(posi); neg = sum(negi)
+                        thp= min(1.,neg/(pos+1.0e-8)); thm = min(1.0,pos/(neg+1.0e-8))
+                        for i in range(self.mesh.nElementBoundaries_element):
+                            tdeltaU[i] = thp*posi[i] - thm*negi[i]
+                            tag_eN[i]=1
+                            #assert abs(tdeltaU[i]) < 1.0e-4, "found nonzero slope, = %s" % tdeltaU[i]
+                    #limiting
+                    #limited midpoints of element boundaries
+                    for i in range(self.mesh.nElementBoundaries_element):
+                        uMlim[i] = uBar + tdeltaU[i] #phi_i(x^m_j) = kronecker delta
+                    #recover vertex points, using phi_i = 1 - 2\lambda_i
+                    for i in range(self.mesh.nElementBoundaries_element):
+                        ip1= int(fmod(i+1,self.mesh.nElementBoundaries_element))
+                        ip2= int(fmod(i+2,self.mesh.nElementBoundaries_element))
+                        uDofOut[ci][l2g[eN,i]] = uMlim[ip1]+uMlim[ip2]-uMlim[i]
+                    #i
+                    #for debugging
+                    uavgOut = (uDofOut[ci][l2g[eN,0]]+uDofOut[ci][l2g[eN,1]]+uDofOut[ci][l2g[eN,2]])/3.0
+                    assert abs(uavgOut-uavgIn) < 1.0e-6, "eN=%d uavgOut=%s uavgIn=%s" % (eN,uavgOut,uavgIn)
+                #eN
+        #end else
+    #
+    def setFromOptions(self,nOptions):
+        if 'limiter_nu' in dir(nOptions):
+            self.nu = nOptions.limiter_nu
+        if 'limiter_M' in dir(nOptions):
+            self.Mfact = nOptions.limiter_M*self.mesh.h**2
 class DGlimiterP2Lagrange2d(CockburnNotesLimiter2d_base):
     """
     canonical (I hope) 2d DG limiting procedure when original
@@ -2384,7 +2706,342 @@ class DGlimiterPkMonomial2d(CockburnNotesLimiter2d_base):
             self.nu = nOptions.limiter_nu
         if 'limiter_M' in dir(nOptions):
             self.Mfact = nOptions.limiter_M*self.mesh.h**2
+#DG Pk Lagrange 2d
+##\todo put in DurlofskyP2 and Pk limiting
+class DGlimiterDurlofskyP1Lagrange2d(UnstructuredLimiter_base):
+    from .ctimeIntegration import applyDurlofskyDGlimiterP1Lagrange2d
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDurlofskyDGlimiterP1Lagrange2d = staticmethod(applyDurlofskyDGlimiterP1Lagrange2d)
+    def __init__(self,mesh,nSpace,u,transport=None,killExtrema=1,allowMinWithUndershoot=0):
+        UnstructuredLimiter_base.__init__(self,mesh,nSpace)
+        self.nc = len(u)
+        self.femSpaceSolution = dict([(ci,u[ci].femSpace) for ci in range(self.nc)])
+        self.femSpaceLimiting = self.femSpaceSolution
+
+        assert self.nSpace == 2, "2d only"
+        for ci in range(self.nc):
+            assert isinstance(self.femSpaceSolution[ci],FemTools.DG_AffineLinearOnSimplexWithNodalBasis), "DG P1 only"
+        self.l2gSolution = dict([(ci,self.femSpaceSolution[ci].dofMap.l2g) for ci in range(self.nc)]) #same for solution and limiting
+        self.l2gLimiting = self.l2gSolution
+        self.tag         = numpy.zeros((self.mesh.nElements_global,),'i')
+        self.elementAverages = numpy.zeros((self.mesh.nElements_global,),'d')
+        self.useC = True
+        self.killExtrema = killExtrema  #set zero slope for local extrema?
+        self.allowMinWithUndershoot = allowMinWithUndershoot #allow use of minimum gradient even when causes under/overshoot?
+        #compute shape function gradients so can get gradient easily
+        #could do this manually as well
+        from . import Quadrature
+        quadrature = Quadrature.SimplexGaussQuadrature(self.nSpace,1)#only need constants
+        nQuadraturePoints = len(quadrature.weights)
+        assert nQuadraturePoints == 1, "want barycenter quadrature"
+        quadraturePointsArray = numpy.zeros((nQuadraturePoints,3),'d')
+        for k,p in enumerate(quadrature.points):
+            quadraturePointsArray[k,:] = p
+        #
+        #get rid of these after compute grad_v
+        J   = numpy.zeros((self.mesh.nElements_global,nQuadraturePoints,nSpace,nSpace),'d')
+        invJ= numpy.zeros((self.mesh.nElements_global,nQuadraturePoints,nSpace,nSpace),'d')
+        detJ= numpy.zeros((self.mesh.nElements_global,nQuadraturePoints),'d')
+        self.femSpaceLimiting[0].elementMaps.getJacobianValues(quadraturePointsArray,
+                                                               J,invJ,detJ)
+        self.grad_v = numpy.zeros((self.mesh.nElements_global,nQuadraturePoints,
+                                   self.femSpaceLimiting[0].max_nDOF_element,self.nSpace),
+                                  'd')
+        self.femSpaceLimiting[0].getBasisGradientValues(quadraturePointsArray,invJ,self.grad_v)
+
+        #now get rid of storage for fem calculations
+        del J; del invJ; del detJ
+
+    def applySlopeLimiting(self,uIn,uDofOut):
+        for ci in range(self.nc):
+            self.applyDurlofskyDGlimiterP1Lagrange2d(self.killExtrema,
+                                                     self.allowMinWithUndershoot,
+                                                     self.mesh.elementNeighborsArray,
+                                                     self.mesh.elementBoundariesArray,
+                                                     self.mesh.elementNodesArray,
+                                                     self.mesh.nodeArray,
+                                                     self.mesh.elementBarycentersArray,
+                                                     self.mesh.elementBoundaryBarycentersArray,
+                                                     self.elementNeighborShapeGradients,
+                                                     self.l2gLimiting[ci],
+                                                     self.grad_v,
+                                                     self.elementAverages,
+                                                     self.tag,
+                                                     uIn[ci].dof,
+                                                     uDofOut[ci])
+    #end apply
+
+    def setFromOptions(self,nOptions):
+        if 'limiter_killExtrema' in dir(nOptions):
+            self.killExtrema = nOptions.limiter_killExtrema
+        if 'limiter_allowMinWithUndershoot' in dir(nOptions):
+            self.allowMinWithUndershoot = nOptions.limiter_allowMinWithUndershoot
+#
+class DGlimiterDurlofskyP1Lagrange3d(UnstructuredLimiter_base):
+    from .ctimeIntegration import applyDurlofskyDGlimiterP1Lagrange3d
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDurlofskyDGlimiterP1Lagrange3d = staticmethod(applyDurlofskyDGlimiterP1Lagrange3d)
+    def __init__(self,mesh,nSpace,u,transport=None,killExtrema=1,allowMinWithUndershoot=1):
+        UnstructuredLimiter_base.__init__(self,mesh,nSpace)
+        self.nc = len(u)
+        self.femSpaceSolution = dict([(ci,u[ci].femSpace) for ci in range(self.nc)])
+        self.femSpaceLimiting = self.femSpaceSolution
+
+        assert self.nSpace == 3, "3d only"
+        for cin in range(self.nc):
+            assert isinstance(self.femSpaceSolution[ci],FemTools.DG_AffineLinearOnSimplexWithNodalBasis), "DG P1 only"
+        self.l2gSolution = dict([(ci,self.femSpaceSolution[ci].dofMap.l2g) for ci in range(self.nc)]) #same for solution and limiting
+        self.l2gLimiting = self.l2gSolution
+        self.tag         = numpy.zeros((self.mesh.nElements_global,),'i')
+        self.elementAverages = numpy.zeros((self.mesh.nElements_global,),'d')
+        self.useC = True
+        self.killExtrema = killExtrema  #set zero slope for local extrema?
+        self.allowMinWithUndershoot = allowMinWithUndershoot #allow use of minimum gradient even when causes under/overshoot?
+        #compute shape function gradients so can get gradient easily
+        #could do this manually as well
+        from . import Quadrature
+        quadrature = Quadrature.SimplexGaussQuadrature(self.nSpace,1)#only need constants
+        nQuadraturePoints = len(quadrature.weights)
+        assert nQuadraturePoints == 1, "want barycenter quadrature"
+        quadraturePointsArray = numpy.zeros((nQuadraturePoints,3),'d')
+        for k,p in enumerate(quadrature.points):
+            quadraturePointsArray[k,:] = p
+        #
+        #get rid of these after compute grad_v
+        J   = numpy.zeros((self.mesh.nElements_global,nQuadraturePoints,nSpace,nSpace),'d')
+        invJ= numpy.zeros((self.mesh.nElements_global,nQuadraturePoints,nSpace,nSpace),'d')
+        detJ= numpy.zeros((self.mesh.nElements_global,nQuadraturePoints),'d')
+        self.femSpaceLimiting[0].elementMaps.getJacobianValues(quadraturePointsArray,
+                                                            J,invJ,detJ)
+        self.grad_v = numpy.zeros((self.mesh.nElements_global,nQuadraturePoints,
+                                   self.femSpaceLimiting[0].max_nDOF_element,self.nSpace),
+                                  'd')
+        self.femSpaceLimiting[0].getBasisGradientValues(quadraturePointsArray,invJ,self.grad_v)
+
+        #now get rid of storage for fem calculations
+        del J; del invJ; del detJ
+
+    def applySlopeLimiting(self,uIn,uDofOut):
+        for ci in range(self.nc):
+            self.applyDurlofskyDGlimiterP1Lagrange3d(self.killExtrema,
+                                                     self.allowMinWithUndershoot,
+                                                     self.mesh.elementNeighborsArray,
+                                                     self.mesh.elementBoundariesArray,
+                                                     self.mesh.elementNodesArray,
+                                                     self.mesh.nodeArray,
+                                                     self.mesh.elementBarycentersArray,
+                                                     self.mesh.elementBoundaryBarycentersArray,
+                                                     self.elementNeighborShapeGradients,
+                                                     self.l2gLimiting[ci],
+                                                     self.grad_v,
+                                                     self.elementAverages,
+                                                     self.tag,
+                                                     uIn[ci].dof,
+                                                     uDofOut[ci])
+    #end apply
+    def setFromOptions(self,nOptions):
+        if 'limiter_killExtrema' in dir(nOptions):
+            self.killExtrema = nOptions.limiter_killExtrema
+        if 'limiter_allowMinWithUndershoot' in dir(nOptions):
+            self.allowMinWithUndershoot = nOptions.limiter_allowMinWithUndershoot
+
+class DGlimiterP1Lagrange1d_Sw(DGlimiterP1Lagrange1d):
+    """
+    DGP1 version of limiting that applies minmod limiting for h < h_eps
+      and more aggressive limiting elsewhere
+    """
+    from proteus.ctimeIntegration import applyDGlimitingP1Lagrange1d_withVacuumTol
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDGlimitingP1Lagrange1d_withVacuumTol = staticmethod(applyDGlimitingP1Lagrange1d_withVacuumTol)
+    def __init__(self,mesh,nSpace,u,transport=None,limiterFlag=0,h_eps=1.0e-3):
+        DGlimiterP1Lagrange1d.__init__(self,mesh,nSpace,u,transport=transport,limiterFlag=limiterFlag)
+        self.h_eps=h_eps
+        self.transport=transport
+    #
+    def applySlopeLimiting(self,uIn,uDofOut):
+        """
+        Apply limiting procedure directly using dofs using standard approach
+        Then go through and eliminate negative values of water height
+
+        for cells that have average (h_bar < h_eps)
+           
+        if average height is negative, then zero
+           
+        if both vertices are positive leave alone (could kill slope)
+        
+        if one of the vertices is negative choose slope so that this value is exactly zero
+           
+        zero discharge at this vertex
+
+        May need to add additional step that limits discharge where h is much less than h_eps
+
+        """
+        #go ahead and limit h and hu
+        for ci in range(self.nc):
+            enforcePositivity = int(ci == 0)
+            self.applyDGlimitingP1Lagrange1d_withVacuumTol(enforcePositivity,
+                                                           self.h_eps,
+                                                           self.mesh.elementNodesArray,
+                                                           self.mesh.elementNeighborsArray,
+                                                           self.mesh.nodeArray,
+                                                           self.mesh.elementBarycentersArray,
+                                                           self.l2gLimiting[ci],
+                                                           self.tag, #ignored
+                                                           uIn[ci].dof,
+                                                           uDofOut[ci])
+
+
+
+    def setFromOptions(self,nOptions):
+        DGlimiterP1Lagrange1d.setFromOptions(self,nOptions)
+        if 'limiter_h_eps' in dir(nOptions):
+            self.h_eps = nOptions.limiter_h_eps
+
+
+#DG P1 Lagrange 1d
+class DGlimiterP2Lagrange1d_Sw(DGlimiterP2Lagrange1d):
+    """
+    DGP1 version of limiting that applies minmod limiting for h < h_eps
+      and more aggressive limiting elsewhere
+
+    """
+    from .ctimeIntegration import applyDGlimitingP1Lagrange1d_withVacuumTol
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDGlimitingP1Lagrange1d_withVacuumTol = staticmethod(applyDGlimitingP1Lagrange1d_withVacuumTol)
+    def __init__(self,mesh,nSpace,u,transport=None,limiterFlag=0,h_eps=1.0e-2):
+        DGlimiterP2Lagrange1d.__init__(self,mesh,nSpace,u,transport=transport,limiterFlag=limiterFlag)
+        self.h_eps=h_eps
+        self.transport=transport
+    #
+    def applySlopeLimiting(self,uIn,uDofOut):
+        """Apply limiting procedure directly using dofs using standard approach
+        Then go through and eliminate negative values of water height
+
+        for cells that have average (h_bar < h_eps)
+           
+        if average height is negative, then zero
+           
+        if both vertices are positive leave alone (could kill slope)
+           
+        if one of the vertices is negative, choose slope so that this
+        value is exactly zero, zero discharge at this vertex
+
+        May need to add additional step that limits discharge where h
+        is much less than h_eps
+
+        """
+        #go ahead and limit h and hu
+        for ci in range(self.nc):
+            self.projectToLimitedSpace(uIn[ci].dof,ci)
+
+            enforcePositivity = int(ci == 0)
+            self.applyDGlimitingP1Lagrange1d_withVacuumTol(enforcePositivity,
+                                                           self.h_eps,
+                                                           self.mesh.elementNodesArray,
+                                                           self.mesh.elementNeighborsArray,
+                                                           self.mesh.nodeArray,
+                                                           self.mesh.elementBarycentersArray,
+                                                           self.l2gLimiting[ci],
+                                                           self.tag, #ignored
+                                                           self.ulim[ci].dof,
+                                                           self.dofout[ci])
+
+
+        #
+            uDofOut[ci].flat[:] = uIn[ci].dof.flat[:] #so that can skip projection if limiting not done
+            self.projectFromLimitedSpace(uDofOut[ci],self.dofout[ci],self.tag,ci)
+    #
+
+    def setFromOptions(self,nOptions):
+        DGlimiterP2Lagrange1d.setFromOptions(self,nOptions)
+        if 'limiter_h_eps' in dir(nOptions):
+            self.h_eps = nOptions.limiter_h_eps
+
 #DG P2 Lagrange 1d
+
+class DGlimiterPkMonomial1d_Sw(DGlimiterPkMonomial1d):
+    """
+    DGPk version of limiting that applies minmod limiting for h < h_eps
+      and more aggressive limiting elsewhere
+    """
+    from .ctimeIntegration import applyDGlimitingP1Lagrange1d_withVacuumTol
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDGlimitingP1Lagrange1d_withVacuumTol = staticmethod(applyDGlimitingP1Lagrange1d_withVacuumTol)
+    def __init__(self,mesh,nSpace,u,transport=None,limiterFlag=0,h_eps=1.0e-1):
+        DGlimiterPkMonomial1d.__init__(self,mesh,nSpace,u,transport=transport,limiterFlag=limiterFlag)
+        self.h_eps=h_eps
+        self.transport=transport
+    #
+    def applySlopeLimiting(self,uIn,uDofOut):
+        """
+        Apply limiting procedure directly using dofs
+        """
+        #go ahead and limit h and hu
+        for ci in range(self.nc):
+            self.projectToLimitedSpace(uIn[ci].dof,ci)
+
+            enforcePositivity = int(ci == 0)
+            self.applyDGlimitingP1Lagrange1d_withVacuumTol(enforcePositivity,
+                                                           self.h_eps,
+                                                           self.mesh.elementNodesArray,
+                                                           self.mesh.elementNeighborsArray,
+                                                           self.mesh.nodeArray,
+                                                           self.mesh.elementBarycentersArray,
+                                                           self.l2gLimiting[ci],
+                                                           self.tag, #ignored
+                                                           self.ulim[ci].dof,
+                                                           self.dofout[ci])
+
+
+        #
+            uDofOut[ci].flat[:] = uIn[ci].dof.flat[:] #so that can skip projection if limiting not done
+            self.projectFromLimitedSpace(uDofOut[ci],self.dofout[ci],self.tag,ci)
+    #
+    def setFromOptions(self,nOptions):
+        DGlimiterPkMonomial1d.setFromOptions(self,nOptions)
+        if 'limiter_h_eps' in dir(nOptions):
+            self.h_eps = nOptions.limiter_h_eps
+
+
+class DGlimiterDurlofskyP1Lagrange2d_Sw(DGlimiterDurlofskyP1Lagrange2d):
+    from .ctimeIntegration import applyDurlofskyDGlimiterP1Lagrange2d_withVacuumTol
+    # staticmethod: Cython 3 functions bind self like Python functions (C47)
+    applyDurlofskyDGlimiterP1Lagrange2d_withVacuumTol = staticmethod(applyDurlofskyDGlimiterP1Lagrange2d_withVacuumTol)
+    def __init__(self,mesh,nSpace,u,transport=None,killExtrema=1,allowMinWithUndershoot=0,h_eps=2.0e-2):
+        DGlimiterDurlofskyP1Lagrange2d.__init__(self,mesh,nSpace,u,transport=transport,killExtrema=killExtrema,
+                                                allowMinWithUndershoot=allowMinWithUndershoot)
+        self.h_eps=h_eps
+
+
+    def applySlopeLimiting(self,uIn,uDofOut):
+        """
+
+        """
+        for ci in range(self.nc):
+            enforcePositivity = int(ci == 0)
+            self.applyDurlofskyDGlimiterP1Lagrange2d_withVacuumTol(self.killExtrema,
+                                                                   self.allowMinWithUndershoot,
+                                                                   enforcePositivity,
+                                                                   self.h_eps,
+                                                                   self.mesh.elementNeighborsArray,
+                                                                   self.mesh.elementBoundariesArray,
+                                                                   self.mesh.elementNodesArray,
+                                                                   self.mesh.nodeArray,
+                                                                   self.mesh.elementBarycentersArray,
+                                                                   self.mesh.elementBoundaryBarycentersArray,
+                                                                   self.elementNeighborShapeGradients,
+                                                                   self.l2gLimiting[ci],
+                                                                   self.grad_v,
+                                                                   self.elementAverages,
+                                                                   self.tag,
+                                                                   uIn[ci].dof,
+                                                                   uDofOut[ci])
+    #end apply
+
+    def setFromOptions(self,nOptions):
+        DGlimiterDurlofskyP1Lagrange2d.setFromOptions(self,nOptions)
+        if 'limiter_h_eps' in dir(nOptions):
+            self.h_eps = nOptions.limiter_h_eps
 
 ########################################################################
 #end limiting

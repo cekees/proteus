@@ -3985,12 +3985,411 @@ from proteus.ctransportCoefficients import kEpsilon_epsilon_2D_Evaluate_sd
 from proteus.ctransportCoefficients import kEpsilon_epsilon_3D_Evaluate_sd
 from .ctransportCoefficients import ReynoldsAveragedNavierStokes_kEpsilon_2D_Update
 from .ctransportCoefficients import ReynoldsAveragedNavierStokes_kEpsilon_2D_Update_sd
+class ReynoldsAveragedNavierStokes_kEpsilon(TwophaseNavierStokes_ST_LS_SO):
+    """
+    The coefficients for incompresslble fluid governed by the Navier-Stokes equations
+    assuming k-epsilon model for turbulence
+
+    KEmodelID = [m1,m2] if using two separate models for k and epsilon
+    otherwise should be just an integer id
+    """
+    def __init__(self,
+                 epsFact=1.5,
+                 sigma=72.8,
+                 rho_0=998.2,nu_0=1.004e-6,
+                 rho_1=1.205,nu_1=1.500e-5,
+                 g=[0.0,-9.8],
+                 nd=2,
+                 LS_model=None,
+                 KN_model=None,
+                 epsFact_density=None,
+                 stokes=False,
+                 sd=True,
+                 movingDomain=False,
+                 c_mu=0.09,
+                 KEmodelID=None):
+        self.KEmodelID=KEmodelID
+        if self.KEmodelID is not None and len(self.KEmodelID)==2:
+            self.KEmodelSplit=True
+        else:
+            self.KEmodelSplit=False
+        self.c_mu=c_mu
+        TwophaseNavierStokes_ST_LS_SO.__init__(self,
+                                               epsFact=epsFact,
+                                               sigma=sigma,
+                                               rho_0=rho_0,nu_0=nu_0,
+                                               rho_1=rho_1,nu_1=nu_1,
+                                               g=g,
+                                               nd=nd,
+                                               LS_model=LS_model,
+                                               KN_model=KN_model,
+                                               epsFact_density=epsFact_density,
+                                               stokes=stokes,
+                                               sd=sd,
+                                               movingDomain=movingDomain)
+
+        #name of terms taken from k-epsilon model
+        self.kEpsilonTerms = ['k','epsilon','grad_k']
+        #assumed entries in k-epsilon model for k,epsilon and grad(k)
+        if not self.KEmodelSplit:
+            self.nameMap = {'k':('u',0),
+                            'epsilon':('u',1),
+                            'grad_k':('grad(u)',0)}
+        else:
+            self.nameMap = {'k':('u',0),
+                            'epsilon':('u',0),
+                            'grad_k':('grad(u)',0)}
+
+        for quad in ['q','ebq','ebqe','ebq_global']:
+            for term in self.kEpsilonTerms:
+                name = quad + '_' + term
+                setattr(self,term,None)
+
+    def attachModels(self,modelList):
+        if self.KEmodelID is not None:
+            for quad in ['q','ebq','ebqe','ebq_global']:
+                for term in self.kEpsilonTerms:
+                    if not self.KEmodelSplit:
+                        d = getattr(modelList[self.KEmodelID],quad)
+                        key = self.nameMap[term]
+                        if key in d:
+                            name = quad+'_'+term
+                            setattr(self,name,d[key])
+                    else:
+                        if term == 'epsilon':
+                            ID = self.KEmodelID[1]
+                        else:
+                            ID = self.KEmodelID[0]
+                        d = getattr(modelList[ID],quad)
+                        key = self.nameMap[term]
+                        if key in d:
+                            name = quad+'_'+term
+                            setattr(self,name,d[key])
+
+            if self.KEmodelSplit:
+                self.Kmodel=modelList[self.KEmodelID[0]]
+                self.EpsilonModel=modelList[self.KEmodelID[1]]
+            else:
+                self.KEmodel=modelList[self.KEmodelID]#debug
+                self.Kmodel=self.KEmodel
+                self.EpsilonModel=self.KEmodel
+    def initializeMesh(self,mesh):
+        TwophaseNavierStokes_ST_LS_SO.initializeMesh(self,mesh)
+    #initialize so it can run as single phase
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseNavierStokes_ST_LS_SO.initializeElementQuadrature(self,t,cq)
+        for term in self.kEpsilonTerms:
+            name = 'q'+'_'+term
+            #in case don't have grad(u)?
+            dims = [i for i in cq['x'].shape[:-1]]
+            if term == 'grad_k':
+                dims.append(self.nd)
+            if term == 'epsilon':
+                setattr(self,name,numpy.ones(tuple(dims),'d'))
+            else:
+                setattr(self,name,numpy.zeros(tuple(dims),'d'))
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseNavierStokes_ST_LS_SO.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        for term in self.kEpsilonTerms:
+            name = 'ebq'+'_'+term
+            dims = [i for i in cebq['x'].shape[:-1]]
+            if term == 'grad_k':
+                dims.append(self.nd)
+            if term == 'epsilon':
+                setattr(self,name,numpy.ones(tuple(dims),'d'))
+            else:
+                setattr(self,name,numpy.zeros(tuple(dims),'d'))
+            name = 'ebq_global'+'_'+term
+            dims = [i for i in cebq_global['x'].shape[:-1]]
+            if term == 'grad_k':
+                dims.append(self.nd)
+            if term == 'epsilon':
+                setattr(self,name,numpy.ones(tuple(dims),'d'))
+            else:
+                setattr(self,name,numpy.zeros(tuple(dims),'d'))
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseNavierStokes_ST_LS_SO.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        for term in self.kEpsilonTerms:
+            name = 'ebqe'+'_'+term
+            dims = [i for i in cebqe['x'].shape[:-1]]
+            if term == 'grad_k':
+                dims.append(self.nd)
+            if term == 'epsilon':
+                setattr(self,name,numpy.ones(tuple(dims),'d'))
+            else:
+                setattr(self,name,numpy.zeros(tuple(dims),'d'))
+    def evaluate(self,t,c):
+        TwophaseNavierStokes_ST_LS_SO.evaluate(self,t,c)
+        if self.KEmodelID is None:
+            return
+        k = None; epsilon = None; grad_k = None
+        if c['x'].shape[:-1] == self.q_grad_k.shape[:-1]:
+            k = self.q_k; epsilon = self.q_epsilon; grad_k = self.q_grad_k;
+        elif c['x'].shape[:-1] == self.ebqe_grad_k.shape[:-1]:
+            k = self.ebqe_k; epsilon = self.ebqe_epsilon; grad_k = self.ebqe_grad_k;
+        elif c['x'].shape[:-1] == self.ebq_global_grad_k.shape[:-1]:
+            k = self.ebq_global_k; epsilon = self.ebq_global_epsilon; grad_k = self.ebq_global_grad_k;
+        elif c['x'].shape[:-1] == self.ebq_grad_k.shape[:-1]:
+            k = self.ebq_k; epsilon = self.ebq_epsilon; grad_k = self.ebq_grad_k;
+        else:
+            raise TypeError("c['x'].shape= not recognized ")
+        if self.nd == 2:
+            if self.sd == True:
+                ReynoldsAveragedNavierStokes_kEpsilon_2D_Update_sd(self.rho,
+                                                                   self.nu,
+                                                                   self.c_mu,
+                                                                   k,
+                                                                   grad_k,
+                                                                   epsilon,
+                                                                   c[('a',1,1)],
+                                                                   c[('a',2,2)],
+                                                                   c[('a',1,2)],
+                                                                   c[('a',2,1)],
+                                                                   c[('r',1)],
+                                                                   c[('r',2)])
+            else:
+                ReynoldsAveragedNavierStokes_kEpsilon_2D_Update(self.rho,
+                                                                self.nu,
+                                                                self.c_mu,
+                                                                k,
+                                                                grad_k,
+                                                                epsilon,
+                                                                c[('a',1,1)],
+                                                                c[('a',2,2)],
+                                                                c[('a',1,2)],
+                                                                c[('a',2,1)],
+                                                                c[('r',1)],
+                                                                c[('r',2)])
+
+        else:
+            if self.sd == True:
+                ReynoldsAveragedNavierStokes_kEpsilon_3D_Update_sd(self.rho,
+                                                                   self.nu,
+                                                                   self.c_mu,
+                                                                   k,
+                                                                   grad_k,
+                                                                   epsilon,
+                                                                   c[('a',1,1)],
+                                                                   c[('a',2,2)],
+                                                                   c[('a',3,3)],
+                                                                   c[('a',1,2)],
+                                                                   c[('a',1,3)],
+                                                                   c[('a',2,1)],
+                                                                   c[('a',2,3)],
+                                                                   c[('a',3,1)],
+                                                                   c[('a',3,2)],
+                                                                   c[('r',1)],
+                                                                   c[('r',2)],
+                                                                   c[('r',3)])
+            else:
+                ReynoldsAveragedNavierStokes_kEpsilon_3D_Update(self.rho,
+                                                                self.nu,
+                                                                self.c_mu,
+                                                                k,
+                                                                grad_k,
+                                                                epsilon,
+                                                                c[('a',1,1)],
+                                                                c[('a',2,2)],
+                                                                c[('a',3,3)],
+                                                                c[('a',1,2)],
+                                                                c[('a',1,3)],
+                                                                c[('a',2,1)],
+                                                                c[('a',2,3)],
+                                                                c[('a',3,1)],
+                                                                c[('a',3,2)],
+                                                                c[('r',1)],
+                                                                c[('r',2)],
+                                                                c[('r',3)])
+
 from .ctransportCoefficients import eddyViscosity_2D_Update_sd,eddyViscosity_2D_Update
 from .ctransportCoefficients import calculateEddyViscosity_Smagorinsky_2D
 from .ctransportCoefficients import calculateEddyViscosity_Smagorinsky2P_2D
 from .ctransportCoefficients import eddyViscosity_3D_Update_sd,eddyViscosity_3D_Update
 from .ctransportCoefficients import calculateEddyViscosity_Smagorinsky_3D
 from .ctransportCoefficients import calculateEddyViscosity_Smagorinsky2P_3D
+class TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure(TwophaseNavierStokes_ST_LS_SO):
+    """
+    The coefficients for incompresslble fluid governed by the Navier-Stokes equations
+    assuming k-epsilon model for turbulence
+    """
+    def __init__(self,
+                 epsFact=1.5,
+                 sigma=72.8,
+                 rho_0=998.2,nu_0=1.004e-6,
+                 rho_1=1.205,nu_1=1.500e-5,
+                 g=[0.0,-9.8],
+                 nd=2,
+                 LS_model=None,
+                 KN_model=None,
+                 epsFact_density=None,
+                 stokes=False,
+                 sd=True,
+                 movingDomain=False,
+                 turbulenceClosureFlag=None,
+                 smagorinskyConstant_0=0.1,
+                 smagorinskyConstant_1=0.1,
+                 epsFact_smagorinsky=0.33):
+        #allow algebraic models for turbulence
+        self.turbulenceClosureFlag = turbulenceClosureFlag
+        self.smagorinskyConstant_0 = smagorinskyConstant_0
+        self.smagorinskyConstant_1 = smagorinskyConstant_1
+        self.epsFact_smagorinsky=epsFact_smagorinsky
+
+        for term in ['q_nu_t']:
+            setattr(self,term,None)
+        #easier to just hold on to quadrature dictionaries for calculations
+        for term in ['q']:
+            setattr(self,term,None)
+
+        TwophaseNavierStokes_ST_LS_SO.__init__(self,
+                                               epsFact=epsFact,
+                                               sigma=sigma,
+                                               rho_0=rho_0,nu_0=nu_0,
+                                               rho_1=rho_1,nu_1=nu_1,
+                                               g=g,
+                                               nd=nd,
+                                               LS_model=LS_model,
+                                               KN_model=KN_model,
+                                               epsFact_density=epsFact_density,
+                                               stokes=stokes,
+                                               sd=sd,
+                                               movingDomain=movingDomain)
+
+
+    def initializeMesh(self,mesh):
+        TwophaseNavierStokes_ST_LS_SO.initializeMesh(self,mesh)
+        self.mesh = mesh
+        self.eps_smagorinsky= self.mesh.h*self.epsFact_smagorinsky
+    #initialize so it can run as single phase
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseNavierStokes_ST_LS_SO.initializeElementQuadrature(self,t,cq)
+        if self.turbulenceClosureFlag is not None:
+            self.q_nu_t = numpy.zeros(cq[('u',1)].shape,'d')
+            self.q      = cq
+
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseNavierStokes_ST_LS_SO.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        #if self.turbulenceClosureFlag is not None:
+        #    self.ebq_nu_t = numpy.zeros(cebq[('u',0)].shape,'d')
+        #    self.ebq_global_nu_t = numpy.zeros(cebq_global[('u',0)].shape,'d')
+        #    self.ebq = cebq
+        #    self.ebq_global = cebq_global
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseNavierStokes_ST_LS_SO.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        #if self.turbulenceClosureFlag is not None:
+        #    self.ebqe_nu_t = numpy.zeros(cebqe[('u',0)].shape,'d')
+        #    self.ebqe = cebqe
+    def preStep(self,t,firstStep=False):
+        if self.turbulenceClosureFlag == 0: #Smagorinsky
+            if self.nd == 2:
+                #q
+                self.calculateEddyViscosity_Smagorinsky_2D(self.smagorinskyConstant_0,
+                                                           self.mesh.elementDiametersArray,
+                                                           self.q[('grad(u)',1)],
+                                                           self.q[('grad(u)',2)],
+                                                           self.q_nu_t)
+                #print "Smagorinsky preStep t=%s min=%s max=%s " % (t,self.q_nu_t.min(),self.q_nu_t.max())
+                #ebqe
+            elif self.nd == 3:
+                #q
+                self.calculateEddyViscosity_Smagorinsky_3D(self.smagorinskyConstant_0,
+                                                           self.mesh.elementDiametersArray,
+                                                           self.q[('grad(u)',1)],
+                                                           self.q[('grad(u)',2)],
+                                                           self.q[('grad(u)',3)],
+                                                           self.q_nu_t)
+                #print "Smagorinsky preStep t=%s min=%s max=%s " % (t,self.q_nu_t.min(),self.q_nu_t.max())
+                #ebqe
+            else:
+                assert False, "nd= %s not implemented " % self.nd
+                #ebq
+                #ebq_global
+        elif self.turbulenceClosureFlag == 1: #Smagorinsky with 2p level set variation
+            if self.nd == 2:
+                #q
+                self.calculateEddyViscosity_Smagorinsky2P_2D(self.smagorinskyConstant_0,
+                                                             self.smagorinskyConstant_1,
+                                                             self.eps_smagorinsky,
+                                                             self.q_phi,
+                                                             self.mesh.elementDiametersArray,
+                                                             self.q[('grad(u)',1)],
+                                                             self.q[('grad(u)',2)],
+                                                             self.q_nu_t)
+                #print "Smagorinsky preStep t=%s min=%s max=%s " % (t,self.q_nu_t.min(),self.q_nu_t.max())
+                #ebqe
+            elif self.nd == 3:
+                #q
+                self.calculateEddyViscosity_Smagorinsky2P_3D(self.smagorinskyConstant_0,
+                                                           self.smagorinskyConstant_1,
+                                                           self.eps_smagorinsky,
+                                                           self.q_phi,
+                                                           self.mesh.elementDiametersArray,
+                                                           self.q[('grad(u)',1)],
+                                                           self.q[('grad(u)',2)],
+                                                           self.q[('grad(u)',3)],
+                                                           self.q_nu_t)
+                #print "Smagorinsky preStep t=%s min=%s max=%s " % (t,self.q_nu_t.min(),self.q_nu_t.max())
+                #ebqe
+            else:
+                assert False, "nd= %s not implemented " % self.nd
+                #ebq
+                #ebq_global
+    def evaluate(self,t,c):
+        TwophaseNavierStokes_ST_LS_SO.evaluate(self,t,c)
+        #update viscosity with eddy viscosity
+        if self.turbulenceClosureFlag is not None:
+            nu_t = None
+            if c['x'].shape[:-1] == self.q_nu_t.shape[:]:
+                nu_t = self.q_nu_t;
+            else:
+                return
+            if self.nd == 2:
+                if self.sd == True:
+                    #print "before Smagorinsky eval t=%s nu_t: min=%s max=%s " % (t,nu_t.min(),nu_t.max())
+                    #print "                           a(1,1): min=%s max=%s " % (c[('a',1,1)].min(),c[('a',1,1)].max())
+
+                    eddyViscosity_2D_Update_sd(nu_t,
+                                               c[('a',1,1)],
+                                               c[('a',2,2)],
+                                               c[('a',1,2)],
+                                               c[('a',2,1)])
+                    #print "after Smagorinsky eval t=%s a(1,1): min=%s max=%s " % (t,c[('a',1,1)].min(),c[('a',1,1)].max())
+                else:
+                    eddyViscosity_2D_Update(nu_t,
+                                            c[('a',1,1)],
+                                            c[('a',2,2)],
+                                            c[('a',1,2)],
+                                            c[('a',2,1)])
+            elif self.nd == 3:
+                if self.sd == True:
+                    #print "before Smagorinsky eval t=%s nu_t: min=%s max=%s " % (t,nu_t.min(),nu_t.max())
+                    #print "                           a(1,1): min=%s max=%s " % (c[('a',1,1)].min(),c[('a',1,1)].max())
+
+                    eddyViscosity_3D_Update_sd(nu_t,
+                                               c[('a',1,1)],
+                                               c[('a',2,2)],
+                                               c[('a',3,3)],
+                                               c[('a',1,2)],
+                                               c[('a',1,3)],
+                                               c[('a',2,1)],
+                                               c[('a',2,3)],
+                                               c[('a',3,1)],
+                                               c[('a',3,2)])
+                    #print "after Smagorinsky eval t=%s a(1,1): min=%s max=%s " % (t,c[('a',1,1)].min(),c[('a',1,1)].max())
+                else:
+                    eddyViscosity_2D_Update(nu_t,
+                                            c[('a',1,1)],
+                                            c[('a',2,2)],
+                                            c[('a',3,3)],
+                                            c[('a',1,2)],
+                                            c[('a',1,3)],
+                                            c[('a',2,1)],
+                                            c[('a',2,3)],
+                                            c[('a',3,1)],
+                                            c[('a',3,2)])
+            else:
+                assert False, "nd != 2,3 not done yet"
+
 from proteus.ctransportCoefficients import burgersDiagonalVelEvaluate,burgersDiagonalVelHJEvaluate
             #ci
         #useC
@@ -4398,6 +4797,489 @@ from .ctransportCoefficients import VolumeAveragedTwophaseNavierStokes_ST_LS_SO_
 from .ctransportCoefficients import VolumeAveragedTwophaseNavierStokes_ST_LS_SO_2D_Evaluate_sd
 from .ctransportCoefficients import VolumeAveragedTwophaseNavierStokes_ST_LS_SO_3D_Evaluate
 from .ctransportCoefficients import VolumeAveragedTwophaseNavierStokes_ST_LS_SO_3D_Evaluate_sd
+class VolumeAveragedTwophaseNavierStokes(TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure):
+    """
+    The coefficients for two incompresslble fluids governed by the Navier-Stokes equations and separated by a sharp interface represented by a level set function
+    """
+    def __init__(self,
+                 epsFact=1.5,
+                 sigma=72.8,
+                 rho_0=998.2,nu_0=1.004e-6,
+                 rho_1=1.205,nu_1=1.500e-5,
+                 g=[0.0,-9.8],
+                 nd=2,
+                 LS_model=3,
+                 KN_model=None,
+                 epsFact_density=None,
+                 meanGrainSize=0.01,
+                 setParamsFunc=None,      #uses setParamsFunc if given
+                 stokes=False,
+                 sd=True,
+                 movingDomain=False,
+                 turbulenceClosureFlag=None,
+                 smagorinskyConstant_0=0.1,
+                 smagorinskyConstant_1=0.1,
+                 epsFact_smagorinsky=0.33,
+                 meanGrainSizeTypes=None, #otherwise can use element constant values
+                 porosityTypes=None,
+                 killNonlinearDrag=False,
+                 epsFact_source=1.):
+
+        TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure.__init__(self,
+                                                                       epsFact=epsFact,
+                                                                       sigma=sigma,
+                                                                       rho_0=rho_0,nu_0=nu_0,
+                                                                       rho_1=rho_1,nu_1=nu_1,
+                                                                       g=g,
+                                                                       nd=nd,
+                                                                       LS_model=LS_model,
+                                                                       KN_model=KN_model,
+                                                                       epsFact_density=epsFact_density,
+                                                                       stokes=stokes,
+                                                                       sd=sd,
+                                                                       movingDomain=movingDomain,
+                                                                       turbulenceClosureFlag=turbulenceClosureFlag,
+                                                                       smagorinskyConstant_0=smagorinskyConstant_0,
+                                                                       smagorinskyConstant_1=smagorinskyConstant_1,
+                                                                       epsFact_smagorinsky=epsFact_smagorinsky)
+        #
+        self.meanGrainSize     = meanGrainSize
+        self.setParamsFunc=setParamsFunc
+        self.meanGrainSizeTypes = meanGrainSizeTypes
+        self.porosityTypes      = porosityTypes
+        self.killNonlinearDrag  = int(killNonlinearDrag)
+        #just modify reaction dictionary keys to be nonlinear
+        if nd==2:
+            self.reaction = {0:{0:'constant'},
+                             1:{1:'nonlinear',2:'nonlinear'},
+                             2:{1:'nonlinear',2:'nonlinear'}}
+        elif nd==3:
+            self.reaction = {0:{0:'constant'},
+                             1:{1:'nonlinear',2:'nonlinear',3:'nonlinear'},
+                             2:{1:'nonlinear',2:'nonlinear',3:'nonlinear'},
+                             3:{1:'nonlinear',2:'nonlinear',3:'nonlinear'}}
+
+        for ci,cjDict in self.reaction.items():
+            self.elementIntegralKeys.append(('r',ci))
+            for cj in cjDict:
+                self.stencil[ci].add(cj)
+        self.epsFact_source=epsFact_source
+        self.linearDragFactor = 1.0; self.nonlinearDragFactor = 1.0
+        if self.killNonlinearDrag:
+            self.nonlinearDragFactor = 0.0
+    def initializeMesh(self,mesh):
+        TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure.initializeMesh(self,mesh)
+        self.elementMaterialTypes = mesh.elementMaterialTypes
+        self.eps_source=self.epsFact_source*mesh.h
+    def initializeElementQuadrature(self,t,cq):
+        TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure.initializeElementQuadrature(self,t,cq)
+        self.q_porosity = numpy.ones(cq[('u',1)].shape,'d')
+        self.q_meanGrain= numpy.ones(cq[('u',1)].shape,'d')
+        self.q_meanGrain.fill(self.meanGrainSize)
+        if self.setParamsFunc is not None:
+            self.setParamsFunc(cq['x'],self.q_porosity,self.q_meanGrain)
+        else:
+            #TODO make loops faster
+            if self.porosityTypes is not None:
+                for eN in range(self.q_porosity.shape[0]):
+                    self.q_porosity[eN,:] = self.porosityTypes[self.elementMaterialTypes[eN]]
+            if self.meanGrainSizeTypes is not None:
+                for eN in range(self.q_meanGrain.shape[0]):
+                    self.q_meanGrain[eN,:] = self.meanGrainSizeTypes[self.elementMaterialTypes[eN]]
+        #
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure.initializeElementBoundaryQuadrature(self,t,cebq,cebq_global)
+        self.ebq_porosity = numpy.ones(cebq[('u',1)].shape,'d')
+        self.ebq_meanGrain = numpy.ones(cebq[('u',1)].shape,'d')
+        self.ebq_meanGrain.fill(self.meanGrainSize)
+        if self.setParamsFunc is not None:
+            self.setParamsFunc(cebq['x'],self.ebq_porosity,self.ebq_meanGrain)
+        #TODO which mean to use or leave discontinuous
+        #TODO make loops faster
+        if self.porosityTypes is not None:
+            for ebNI in range(self.mesh.nInteriorElementBoundaries_global):
+                ebN = self.mesh.interiorElementBoundariesArray[ebNI]
+                eN_left  = self.mesh.elementBoundaryElementsArray[ebN,0]
+                eN_right = self.mesh.elementBoundaryElementsArray[ebN,1]
+                ebN_element_left = self.mesh.elementBoundaryLocalElementBoundariesArray[ebN,0]
+                ebN_element_right = self.mesh.elementBoundaryLocalElementBoundariesArray[ebN,1]
+                avg = 0.5*(self.porosityTypes[self.elementMaterialTypes[eN_left]]+
+                           self.porosityTypes[self.elementMaterialTypes[eN_right]])
+                self.ebq_porosity[eN_left,ebN_element_left,:]  = self.porosityTypes[self.elementMaterialTypes[eN_left]]
+                self.ebq_porosity[eN_right,ebN_element_right,:]= self.porosityTypes[self.elementMaterialTypes[eN_right]]
+            for ebNE in range(self.mesh.nExteriorElementBoundaries_global):
+                ebN = self.mesh.exteriorElementBoundariesArray[ebNE]
+                eN  = self.mesh.elementBoundaryElementsArray[ebN,0]
+                ebN_element = self.mesh.elementBoundaryLocalElementBoundariesArray[ebN,0]
+                self.ebq_porosity[eN,ebN_element,:] = self.porosityTypes[self.elementMaterialTypes[eN]]
+        if self.meanGrainSizeTypes is not None:
+            for ebNI in range(self.mesh.nInteriorElementBoundaries_global):
+                ebN = self.mesh.interiorElementBoundariesArray[ebNI]
+                eN_left  = self.mesh.elementBoundaryElementsArray[ebN,0]
+                eN_right = self.mesh.elementBoundaryElementsArray[ebN,1]
+            ebN_element_left = self.mesh.elementBoundaryLocalElementBoundariesArray[ebN,0]
+            ebN_element_right = self.mesh.elementBoundaryLocalElementBoundariesArray[ebN,1]
+            avg = 0.5*(self.meanGrainSizeTypes[self.elementMaterialTypes[eN_left]]+
+                       self.meanGrainSizeTypes[self.elementMaterialTypes[eN_right]])
+            self.ebq_meanGrain[eN_left,ebN_element_left,:] = self.meanGrainSizeTypes[self.elementMaterialTypes[eN_left]]
+            self.ebq_meanGrain[eN_right,ebN_element_right,:] = self.meanGrainSizeTypes[self.elementMaterialTypes[eN_right]]
+            for ebNE in range(self.mesh.nExteriorElementBoundaries_global):
+                ebN = self.mesh.exteriorElementBoundariesArray[ebNE]
+                eN  = self.mesh.elementBoundaryElementsArray[ebN,0]
+                ebN_element = self.mesh.elementBoundaryLocalElementBoundariesArray[ebN,0]
+                self.ebq_meanGrain[eN,ebN_element,:] = self.meanGrainSizeTypes[self.elementMaterialTypes[eN]]
+         #
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure.initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe)
+        self.ebqe_porosity = numpy.ones(cebqe[('u',1)].shape,'d')
+        self.ebqe_meanGrain = numpy.ones(cebqe[('u',1)].shape,'d')
+        self.ebqe_meanGrain.fill(self.meanGrainSize)
+        #TODO make loops faster
+        if self.setParamsFunc is not None:
+            self.setParamsFunc(cebqe['x'],self.ebqe_porosity,self.ebqe_meanGrain)
+        else:
+            if self.porosityTypes is not None:
+                for ebNE in range(self.mesh.nExteriorElementBoundaries_global):
+                    ebN = self.mesh.exteriorElementBoundariesArray[ebNE]
+                    eN  = self.mesh.elementBoundaryElementsArray[ebN,0]
+                    self.ebqe_porosity[ebNE,:] = self.porosityTypes[self.elementMaterialTypes[eN]]
+            if self.meanGrainSizeTypes is not None:
+                for ebNE in range(self.mesh.nExteriorElementBoundaries_global):
+                    ebN = self.mesh.exteriorElementBoundariesArray[ebNE]
+                    eN  = self.mesh.elementBoundaryElementsArray[ebN,0]
+                    self.ebqe_meanGrain[ebNE,:] = self.meanGrainSizeTypes[self.elementMaterialTypes[eN]]
+        #
+    def preStep(self,t,firstStep=False):
+        TwophaseReynoldsAveragedNavierStokes_AlgebraicClosure.preStep(self,t,firstStep=firstStep)
+        #TODO really need to modify turbulence model in porous region, account for mean grain size etc
+        if self.turbulenceClosureFlag is not None:
+            self.q_nu_t *= self.q_porosity
+    def evaluate(self,t,c):
+        import pdb
+        phi = None; n = None; kappa = None; porosity = None; meanGrain = None
+
+        if c[('u',0)].shape == self.q_phi.shape:
+            phi = self.q_phi
+            n   = self.q_n
+            kappa = self.q_kappa
+            porosity = self.q_porosity
+            meanGrain= self.q_meanGrain
+        elif c[('u',0)].shape == self.ebqe_phi.shape:
+            phi = self.ebqe_phi
+            n = self.ebqe_n
+            kappa = self.ebqe_kappa
+            porosity = self.ebqe_porosity
+            meanGrain= self.ebqe_meanGrain
+        else:
+            phi = self.ebq_phi
+            n = self.ebq_n
+            kappa = self.ebq_kappa
+            porosity = self.ebq_porosity
+            meanGrain= self.ebq_meanGrain
+        #
+        if phi is None or n is None or kappa is None or porosity is None or meanGrain is None:
+            raise RuntimeError("level set, normal, curvature, porosity or mean grain size not set for these quadrature points")
+        if self.nd==2:
+            if self.sd:
+                VolumeAveragedTwophaseNavierStokes_ST_LS_SO_2D_Evaluate_sd(self.killNonlinearDrag,
+                                                                           self.eps_density,
+                                                                           self.eps_viscosity,
+                                                                           self.sigma,
+                                                                           self.rho_0,
+                                                                           self.nu_0,
+                                                                           self.rho_1,
+                                                                           self.nu_1,
+                                                                           meanGrain,
+                                                                           self.g,
+                                                                           phi,
+                                                                           n,
+                                                                           kappa,
+                                                                           c[('u',0)],
+                                                                           c[('grad(u)',0)],
+                                                                           c[('u',1)],
+                                                                           c[('u',2)],
+                                                                           porosity,
+                                                                           c[('m',1)],
+                                                                           c[('dm',1,1)],
+                                                                           c[('m',2)],
+                                                                           c[('dm',2,2)],
+                                                                           c[('f',0)],
+                                                                           c[('df',0,1)],
+                                                                           c[('df',0,2)],
+                                                                           c[('f',1)],
+                                                                           c[('df',1,1)],
+                                                                           c[('df',1,2)],
+                                                                           c[('f',2)],
+                                                                           c[('df',2,1)],
+                                                                           c[('df',2,2)],
+                                                                           c[('a',1,1)],
+                                                                           c[('a',2,2)],
+                                                                           c[('a',1,2)],
+                                                                           c[('a',2,1)],
+                                                                           c[('r',1)],
+                                                                           c[('r',2)],
+                                                                           c[('dr',1,1)],
+                                                                           c[('dr',1,2)],
+                                                                           c[('dr',2,1)],
+                                                                           c[('dr',2,2)],
+                                                                           c[('H',1)],
+                                                                           c[('dH',1,0)],
+                                                                           c[('H',2)],
+                                                                           c[('dH',2,0)])
+            else:
+                VolumeAveragedTwophaseNavierStokes_ST_LS_SO_2D_Evaluate(self.killNonlinearDrag,
+                                                                        self.eps_density,
+                                                                        self.eps_viscosity,
+                                                                        self.sigma,
+                                                                        self.rho_0,
+                                                                        self.nu_0,
+                                                                        self.rho_1,
+                                                                        self.nu_1,
+                                                                        meanGrain,
+                                                                        self.g,
+                                                                        phi,
+                                                                        n,
+                                                                        kappa,
+                                                                        c[('u',0)],
+                                                                        c[('grad(u)',0)],
+                                                                        c[('u',1)],
+                                                                        c[('u',2)],
+                                                                        porosity,
+                                                                        c[('m',1)],
+                                                                        c[('dm',1,1)],
+                                                                        c[('m',2)],
+                                                                        c[('dm',2,2)],
+                                                                        c[('f',0)],
+                                                                        c[('df',0,1)],
+                                                                        c[('df',0,2)],
+                                                                        c[('f',1)],
+                                                                        c[('df',1,1)],
+                                                                        c[('df',1,2)],
+                                                                        c[('f',2)],
+                                                                        c[('df',2,1)],
+                                                                        c[('df',2,2)],
+                                                                        c[('a',1,1)],
+                                                                        c[('a',2,2)],
+                                                                        c[('a',1,2)],
+                                                                        c[('a',2,1)],
+                                                                        c[('r',1)],
+                                                                        c[('r',2)],
+                                                                        c[('dr',1,1)],
+                                                                        c[('dr',1,2)],
+                                                                        c[('dr',2,1)],
+                                                                        c[('dr',2,2)],
+                                                                        c[('H',1)],
+                                                                        c[('dH',1,0)],
+                                                                        c[('H',2)],
+                                                                        c[('dH',2,0)])
+
+            #
+            if self.stokes:
+                c[('f',1)].flat[:]=0.0; c[('f',2)].flat[:]=0.0;
+                c[('df',1,1)].flat[:]=0.0;c[('df',1,2)].flat[:]=0.0;
+                c[('df',2,2)].flat[:]=0.0;c[('df',2,1)].flat[:]=0.0;
+            #
+        elif  self.nd==3:
+            if self.sd:
+                VolumeAveragedTwophaseNavierStokes_ST_LS_SO_3D_Evaluate_sd(self.killNonlinearDrag,
+                                                                           self.eps_density,
+                                                                           self.eps_viscosity,
+                                                                           self.sigma,
+                                                                           self.rho_0,
+                                                                           self.nu_0,
+                                                                           self.rho_1,
+                                                                           self.nu_1,
+                                                                           meanGrain,
+                                                                           self.g,
+                                                                           phi,
+                                                                           n,
+                                                                           kappa,
+                                                                           c[('u',0)],
+                                                                           c[('grad(u)',0)],
+                                                                           c[('u',1)],
+                                                                           c[('u',2)],
+                                                                           c[('u',3)],
+                                                                           porosity,
+                                                                           c[('m',1)],
+                                                                           c[('dm',1,1)],
+                                                                           c[('m',2)],
+                                                                           c[('dm',2,2)],
+                                                                           c[('m',3)],
+                                                                           c[('dm',3,3)],
+                                                                           c[('f',0)],
+                                                                           c[('df',0,1)],
+                                                                           c[('df',0,2)],
+                                                                           c[('df',0,3)],
+                                                                           c[('f',1)],
+                                                                           c[('df',1,1)],
+                                                                           c[('df',1,2)],
+                                                                           c[('df',1,3)],
+                                                                           c[('f',2)],
+                                                                           c[('df',2,1)],
+                                                                           c[('df',2,2)],
+                                                                           c[('df',2,3)],
+                                                                           c[('f',3)],
+                                                                           c[('df',3,1)],
+                                                                           c[('df',3,2)],
+                                                                           c[('df',3,3)],
+                                                                           c[('a',1,1)],
+                                                                           c[('a',2,2)],
+                                                                           c[('a',3,3)],
+                                                                           c[('a',1,2)],
+                                                                           c[('a',1,3)],
+                                                                           c[('a',2,1)],
+                                                                           c[('a',2,3)],
+                                                                           c[('a',3,1)],
+                                                                           c[('a',3,2)],
+                                                                           c[('r',1)],
+                                                                           c[('r',2)],
+                                                                           c[('r',3)],
+                                                                           c[('dr',1,1)],
+                                                                           c[('dr',1,2)],
+                                                                           c[('dr',1,3)],
+                                                                           c[('dr',2,1)],
+                                                                           c[('dr',2,2)],
+                                                                           c[('dr',2,3)],
+                                                                           c[('dr',3,1)],
+                                                                           c[('dr',3,2)],
+                                                                           c[('dr',3,3)],
+                                                                           c[('H',1)],
+                                                                           c[('dH',1,0)],
+                                                                           c[('H',2)],
+                                                                           c[('dH',2,0)],
+                                                                           c[('H',3)],
+                                                                           c[('dH',3,0)])
+            else:
+                VolumeAveragedTwophaseNavierStokes_ST_LS_SO_3D_Evaluate(self.killNonlinearDrag,
+                                                                        self.eps_density,
+                                                                        self.eps_viscosity,
+                                                                        self.sigma,
+                                                                        self.rho_0,
+                                                                        self.nu_0,
+                                                                        self.rho_1,
+                                                                        self.nu_1,
+                                                                        meanGrain,
+                                                                        self.g,
+                                                                        phi,
+                                                                        n,
+                                                                        kappa,
+                                                                        c[('u',0)],
+                                                                        c[('grad(u)',0)],
+                                                                        c[('u',1)],
+                                                                        c[('u',2)],
+                                                                        c[('u',3)],
+                                                                        porosity,
+                                                                        c[('m',1)],
+                                                                        c[('dm',1,1)],
+                                                                        c[('m',2)],
+                                                                        c[('dm',2,2)],
+                                                                        c[('m',3)],
+                                                                        c[('dm',3,3)],
+                                                                        c[('f',0)],
+                                                                        c[('df',0,1)],
+                                                                        c[('df',0,2)],
+                                                                        c[('df',0,3)],
+                                                                        c[('f',1)],
+                                                                        c[('df',1,1)],
+                                                                        c[('df',1,2)],
+                                                                        c[('df',1,3)],
+                                                                        c[('f',2)],
+                                                                        c[('df',2,1)],
+                                                                        c[('df',2,2)],
+                                                                        c[('df',2,3)],
+                                                                        c[('f',3)],
+                                                                        c[('df',3,1)],
+                                                                        c[('df',3,2)],
+                                                                        c[('df',3,3)],
+                                                                        c[('a',1,1)],
+                                                                        c[('a',2,2)],
+                                                                        c[('a',3,3)],
+                                                                        c[('a',1,2)],
+                                                                        c[('a',1,3)],
+                                                                        c[('a',2,1)],
+                                                                        c[('a',2,3)],
+                                                                        c[('a',3,1)],
+                                                                        c[('a',3,2)],
+                                                                        c[('r',1)],
+                                                                        c[('r',2)],
+                                                                        c[('r',3)],
+                                                                        c[('dr',1,1)],
+                                                                        c[('dr',1,2)],
+                                                                        c[('dr',1,3)],
+                                                                        c[('dr',2,1)],
+                                                                        c[('dr',2,2)],
+                                                                        c[('dr',2,3)],
+                                                                        c[('dr',3,1)],
+                                                                        c[('dr',3,2)],
+                                                                        c[('dr',3,3)],
+                                                                        c[('H',1)],
+                                                                        c[('dH',1,0)],
+                                                                        c[('H',2)],
+                                                                        c[('dH',2,0)],
+                                                                        c[('H',3)],
+                                                                        c[('dH',3,0)])
+
+        #update viscosity with eddy viscosity
+        if self.turbulenceClosureFlag is not None:
+            nu_t = None
+            if c['x'].shape[:-1] == self.q_nu_t.shape[:]:
+                nu_t = self.q_nu_t;
+                if self.nd == 2:
+                    if self.sd == True:
+                        #print "before Smagorinsky eval t=%s nu_t: min=%s max=%s " % (t,nu_t.min(),nu_t.max())
+                        #print "                           a(1,1): min=%s max=%s " % (c[('a',1,1)].min(),c[('a',1,1)].max())
+
+                        self.eddyViscosity_2D_Update_sd(nu_t,
+                                                        c[('a',1,1)],
+                                                        c[('a',2,2)],
+                                                        c[('a',1,2)],
+                                                        c[('a',2,1)])
+                        #print "after Smagorinsky eval t=%s a(1,1): min=%s max=%s " % (t,c[('a',1,1)].min(),c[('a',1,1)].max())
+                    else:
+                        self.eddyViscosity_2D_Update(nu_t,
+                                                     c[('a',1,1)],
+                                                     c[('a',2,2)],
+                                                     c[('a',1,2)],
+                                                     c[('a',2,1)])
+                elif self.nd == 3:
+                    if self.sd == True:
+                        #print "before Smagorinsky eval t=%s nu_t: min=%s max=%s " % (t,nu_t.min(),nu_t.max())
+                        #print "                           a(1,1): min=%s max=%s " % (c[('a',1,1)].min(),c[('a',1,1)].max())
+
+                        self.eddyViscosity_3D_Update_sd(nu_t,
+                                                        c[('a',1,1)],
+                                                        c[('a',2,2)],
+                                                        c[('a',3,3)],
+                                                        c[('a',1,2)],
+                                                        c[('a',1,3)],
+                                                        c[('a',2,1)],
+                                                        c[('a',2,3)],
+                                                        c[('a',3,1)],
+                                                        c[('a',3,2)])
+                        #print "after Smagorinsky eval t=%s a(1,1): min=%s max=%s " % (t,c[('a',1,1)].min(),c[('a',1,1)].max())
+                    else:
+                        self.eddyViscosity_3D_Update(nu_t,
+                                                     c[('a',1,1)],
+                                                     c[('a',2,2)],
+                                                     c[('a',3,3)],
+                                                     c[('a',1,2)],
+                                                     c[('a',1,3)],
+                                                     c[('a',2,1)],
+                                                     c[('a',2,3)],
+                                                     c[('a',3,1)],
+                                                     c[('a',3,2)])
+                else:
+                    assert False, "nd != 2,3 not done yet"
+        if 'x' in c and len(c['x'].shape) == 3:
+            if self.nd == 2:
+                c[('r',0)].fill(0.0)
+                eps_source=self.eps_source
+                if numpy.isnan(c[('r',0)].any()):
+                    pass #nan: the solve fails and the step is retried (a debugger stop here ended batch runs)
+            else:
+                c[('r',0)].fill(0.0)
+                eps_source=self.eps_source
+
 ########################################################################
 #VOF coefficients when have variable porosity term
 ########################################################################
@@ -4413,7 +5295,218 @@ from .ctransportCoefficients import conservativeHeadRichardsMualemVanGenuchtenHe
 from .ctransportCoefficients import conservativeHeadRichardsMualemVanGenuchtenHetEvaluateV2withUpwindAndHarm
 from .ctransportCoefficients import conservativeHeadRichardsMualemVanGenuchtenHetEvaluateV2withUpwindAndHarm_sd
 from .ctransportCoefficients import diffusiveWave1DCoefficientsEvaluate
+class DiffusiveWave_1D(TC_base):
+
+    """
+    A class implementing the coefficients of the diffusive wave equation in 1D.
+
+    This implements the regularized formulation in M. Santillana's thesis (ref).
+    """
+    def __init__(self,alpha=5.0/3.0,gamma=0.5,epsilon=1.0e-6,bathymetryFunc=None, reactionFunc=None, analyticalSoln=None):
+        """
+        Construct a coefficients object given the parameters of the Manning/Chezy formula and the regularization parameter.
+
+        Optionally provide a function for bathymetry, right hand side (source), and an analytical solution. The
+        """
+        self.alpha=alpha; self.gamma=gamma; self.epsilon=epsilon
+        TC_base.__init__(self, nc=1,
+                         variableNames=['H'],
+                         mass={0:{0:'linear'}},
+                         advection={},
+                         diffusion={0:{0:{0:'nonlinear'}}},
+                         potential={0:{0:'u'}},
+                         reaction={0:{0:'constant'}},
+                         hamiltonian={})
+        self.bathymetryFunc=bathymetryFunc
+        self.reactionFunc=reactionFunc
+        self.analyticalSoln=analyticalSoln
+    def initializeMesh(self,mesh):
+        """
+        Set the y component of the 1D mesh using the bathymetry function.
+        """
+        if self.bathymetryFunc:
+            #mesh vertices are held in vector nodeArray which is nNodes_global x 3
+            for nN in range(mesh.nNodes_global):
+                x = mesh.nodeArray.flat[nN*3:(nN+1)*3]; z = self.bathymetryFunc(x)
+                mesh.nodeArray.flat[nN*3+1]= z
+    def initializeElementQuadrature(self,t,cq):
+        """
+        Set the y component of the element quadrature points using the bathymetry function.
+        """
+        if self.bathymetryFunc:
+            #cq is elementQuadrature dictionary so x is nElements_global x nQuadraturePoints_element x 3
+            nPoints = cq['x'].shape[0]*cq['x'].shape[1]
+            for i in range(nPoints):
+                x = cq['x'].flat[i*3:(i+1)*3]; z =  self.bathymetryFunc(x)
+                cq['x'].flat[i*3+1]=z
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        """
+        Set the y component of the element boundary quadrature points using the bathymetry function.
+        """
+        if self.bathymetryFunc:
+            #cebq is quadrature dictionary for local "faces" on each element so
+            #  x is nElements_global x nElementBoundaries_element x nQuadraturePoints_elementBoundary x 3
+            nPoints = cebq['x'].shape[0]*cebq['x'].shape[1]*cebq['x'].shape[2]
+            for i in range(nPoints):
+                x = cebq['x'].flat[i*3:(i+1)*3]; z =  self.bathymetryFunc(x)
+                cebq['x'].flat[i*3+1]=z
+            #cebq_global is quadrature dictionary for global "faces" so
+            #x is nElementBoundaries_global x nQuadraturePoints_elementBoundary x 3
+            nPoints = cebq_global['x'].shape[0]*cebq_global['x'].shape[1]
+            for i in range(nPoints):
+                x = cebq_global['x'].flat[i*3:(i+1)*3]; z =  self.bathymetryFunc(x)
+                cebq_global['x'].flat[i*3+1]=z
+
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        """
+        Set the y component of the exterior element boundary quadrature points using the bathymetry function.
+        """
+        if self.bathymetryFunc:
+            #cebqe is quadrature dictionary for global exterior "faces"
+            #  x is nExteriorElementBoundaries_global x nQuadraturePoints_elementBoundary x 3
+            nPoints = cebqe['x'].shape[0]*cebqe['x'].shape[1]
+            for i in range(nPoints):
+                x = cebqe['x'].flat[i*3:(i+1)*3]; z =  self.bathymetryFunc(x)
+                cebqe['x'].flat[i*3+1]=z
+
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        """
+        Set the y component of the generlatized interpolation points using the bathymetry function.
+        """
+        if self.bathymetryFunc:
+            #cip is dictionary for interpolation points
+            #  so x is nElements x number of interpolation points (usual dof) per element
+            nPoints = cip['x'].shape[0]*cip['x'].shape[1]
+            for i in range(nPoints):
+                x = cip['x'].flat[i*3:(i+1)*3]; z =  self.bathymetryFunc(x)
+                cip['x'].flat[i*3+1]=z
+
+    def evaluate(self,t,c):
+
+        """
+        Evaluated the coefficients of the 1D diffusive wave model.
+        """
+
+
+        diffusiveWave1DCoefficientsEvaluate(self.alpha,
+                                            self.gamma,
+                                            self.epsilon,
+                                            c['x'],
+                                            c[('u',0)],
+                                            c[('grad(u)',0)],
+                                            c[('m',0)],
+                                            c[('dm',0,0)],
+                                            c[('a',0,0)],
+                                            c[('da',0,0,0)])
+
+
+
 from .ctransportCoefficients import diffusiveWave2DCoefficientsEvaluate
+class DiffusiveWave_2D(TC_base):
+
+    """
+    A class implementing the coefficients of the diffusive wave equation in 2D.
+
+    This implements the regularized formulation in M. Santillana's thesis (ref).
+    """
+    def __init__(self,nd=2,alpha=5.0/3.0,gamma=0.5,epsilon=1.0e-6,bathymetryFunc=None, bathymetryGradientFunc=None):
+        """
+        Construct a coefficients object given the parameters of the Manning/Chezy formula and the regularization parameter.
+
+        Optionally provide a function for bathymetry, right hand side (source), and an analytical solution. The
+        """
+        self.alpha=alpha; self.gamma=gamma; self.epsilon=epsilon; self.nd=nd
+        TC_base.__init__(self, nc=1,
+                         variableNames=['H'],
+                         mass={0:{0:'linear'}},
+                         advection={0:{0:'constant'}},#mwf added for LDG right now
+                         diffusion={0:{0:{0:'nonlinear'}}},
+                         potential={0:{0:'u'}},
+                         reaction={0:{0:'constant'}},
+                         hamiltonian={})
+        self.bathymetryFunc=bathymetryFunc
+        self.bathymetryGradientFunc=bathymetryGradientFunc
+        assert ((self.bathymetryFunc is None and self.bathymetryGradientFunc is None) or
+                (self.bathymetryFunc is not None and self.bathymetryGradientFunc is not None))
+        self.bind=2
+
+    def initializeMesh(self,mesh):
+        if self.bathymetryFunc:
+            #mesh vertices are held in vector nodeArray which is nNodes_global x 3
+            for nN in range(mesh.nNodes_global):
+                x = mesh.nodeArray.flat[nN*3:(nN+1)*3]; b = self.bathymetryFunc(x)
+                mesh.nodeArray.flat[nN*3+self.bind]=b
+    def initializeElementQuadrature(self,t,cq):
+        self.q_grad_b = numpy.zeros(cq[('grad(u)',0)].shape,'d')
+        if self.bathymetryFunc:
+            #cq is elementQuadrature dictionary so x is nElements_global x nQuadraturePoints_element x 3
+            nPoints = cq['x'].shape[0]*cq['x'].shape[1]
+            for i in range(nPoints):
+                x = cq['x'].flat[i*3:(i+1)*3]; b = self.bathymetryFunc(x); grad_b = self.bathymetryGradientFunc(x)
+                cq['x'].flat[i*3+self.bind]=b
+                self.q_grad_b.flat[i*self.nd:(i+1)*self.nd] = grad_b
+    def initializeElementBoundaryQuadrature(self,t,cebq,cebq_global):
+        self.ebq_grad_b = numpy.zeros(cebq[('grad(u)',0)].shape,'d')
+        if ('grad(u)',0) in cebq_global:
+            self.ebq_global_grad_b = numpy.zeros(cebq_global[('grad(u)',0)].shape,'d')
+        else:
+            sh = (cebq_global['x'].shape[0],cebq_global['x'].shape[1],self.nd)
+            self.ebq_global_grad_b = numpy.zeros(sh,'d')
+        if self.bathymetryFunc:
+            #cebq is quadrature dictionary for local "faces" on each element so
+            #  x is nElements_global x nElementBoundaries_element x nQuadraturePoints_elementBoundary x 3
+            nPoints = cebq['x'].shape[0]*cebq['x'].shape[1]*cebq['x'].shape[2]
+            for i in range(nPoints):
+                x = cebq['x'].flat[i*3:(i+1)*3]; b =  self.bathymetryFunc(x); grad_b = self.bathymetryGradientFunc(x)
+                cebq['x'].flat[i*3+self.bind]=b
+                self.ebq_grad_b.flat[i*self.nd:(i+1)*self.nd] = grad_b
+            #cebq_global is quadrature dictionary for global "faces" so
+            #x is nElementBoundaries_global x nQuadraturePoints_elementBoundary x 3
+            nPoints = cebq_global['x'].shape[0]*cebq_global['x'].shape[1]
+            for i in range(nPoints):
+                x = cebq_global['x'].flat[i*3:(i+1)*3]; b =  self.bathymetryFunc(x); grad_b = self.bathymetryGradientFunc(x)
+                cebq_global['x'].flat[i*3+self.bind]=b
+                self.ebq_global_grad_b.flat[i*self.nd:(i+1)*self.nd] = grad_b
+
+    def initializeGlobalExteriorElementBoundaryQuadrature(self,t,cebqe):
+        self.ebqe_grad_b = numpy.zeros(cebqe[('grad(u)',0)].shape,'d')
+        if self.bathymetryFunc:
+            #cebqe is quadrature dictionary for global exterior "faces"
+            #  x is nExteriorElementBoundaries_global x nQuadraturePoints_elementBoundary x 3
+            nPoints = cebqe['x'].shape[0]*cebqe['x'].shape[1]
+            for i in range(nPoints):
+                x = cebqe['x'].flat[i*3:(i+1)*3]; b =  self.bathymetryFunc(x); grad_b = self.bathymetryGradientFunc(x)
+                cebqe['x'].flat[i*3+self.bind]=b
+                self.ebqe_grad_b.flat[i*self.nd:(i+1)*self.nd] = grad_b
+
+    def initializeGeneralizedInterpolationPointQuadrature(self,t,cip):
+        self.ip_grad_b = numpy.zeros((cip['x'].shape[0],cip['x'].shape[1],self.nd),'d')
+        if self.bathymetryFunc:
+            #cip is dictionary for interpolation points
+            #  so x is nElements x number of interpolation points (usual dof) per element
+            nPoints = cip['x'].shape[0]*cip['x'].shape[1]
+            for i in range(nPoints):
+                x = cip['x'].flat[i*3:(i+1)*3]; b =  self.bathymetryFunc(x);  grad_b = self.bathymetryGradientFunc(x)
+                cip['x'].flat[i*3+self.bind]=b
+                self.ip_grad_b.flat[i*self.nd:(i+1)*self.nd] = grad_b
+
+    def evaluate(self,t,c):
+        """
+        Evaluated the coefficients of the 2D diffusive wave model.
+        """
+
+        diffusiveWave2DCoefficientsEvaluate(self.nd,
+                                            self.alpha,
+                                            self.gamma,
+                                            self.epsilon,
+                                            c['x'],
+                                            c[('u',0)],
+                                            c[('grad(u)',0)],
+                                            c[('m',0)],
+                                            c[('dm',0,0)],
+                                            c[('a',0,0)],
+                                            c[('da',0,0,0)])
+
 from .ctransportCoefficients import Mass_2D_Evaluate
 from .ctransportCoefficients import Mass_3D_Evaluate
 class DiscreteMassMatrix(TC_base):
