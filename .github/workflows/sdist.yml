@@ -74,6 +74,10 @@ jobs:
             # package, so code nothing runs is visible. One leg, since
             # measuring slows the run and the answer is the same on all.
             coverage: "yes"
+            # This leg also builds the ADRH kernel library (setup.py's build_adrh step, PROTEUS_ADRH=1: experimental/adrh/cmake/)
+            # into proteus/adrh/ and runs the suite with it, so the engine's tests (test_engine_switch.py) run instead of
+            # skipping. One leg until production code imports the library.
+            adrh: "yes"
           # This leg's python matches the pin in the environment files, so it is the
           # one that tests the committed lock verbatim; the others relax it.
           - name: linux-64 / py3.13 (locked)
@@ -152,6 +156,16 @@ jobs:
           miniforge-version: latest
           environment-file: environment-ci.yml
           activate-environment: proteus-dev
+
+      # The ADRH leg's CMake and CPU Kokkos. An empty CONDA_OVERRIDE_CUDA hides an NVIDIA driver from the solver, which would
+      # otherwise pick a CUDA build of kokkos (it needs nvcc); --freeze-installed keeps the leg's PETSc and hwloc (the solver
+      # then takes kokkos 5.2.2 ha4dbd99_0: the 5.3.0 CPU build needs hwloc 2.15, PETSc 3.26 pins 2.13).
+      - name: CMake and Kokkos for the ADRH kernel library (ADRH leg)
+        if: matrix.leg.adrh == 'yes'
+        shell: bash -l {0}
+        env:
+          CONDA_OVERRIDE_CUDA: ""
+        run: conda install -y -c conda-forge --override-channels --freeze-installed cmake ninja "kokkos >=5.2"
 
       # ymf comes from PyPI at the floor the environment files state (their "ymf >=" pip entry).
       # It used to come from "git+https://github.com/proteustoolkit/ymf.git@main", a
@@ -237,6 +251,7 @@ jobs:
         shell: bash -l {0}
         env:
           PROTEUS_CYTHON_LINETRACE: ${{ matrix.leg.coverage == 'yes' && '1' || '' }}
+          PROTEUS_ADRH: ${{ matrix.leg.adrh == 'yes' && '1' || '' }}
         run: pip install dist/*.tar.gz
 
       # The Cython.Coverage plugin finds a traced module's executable lines in the C++ file Cython generated, which it
@@ -277,6 +292,17 @@ jobs:
       # and the people's and agents' on the same Mac) at its start and end,
       # and the retry in test/conftest.py relaunches a launch that hit one
       # anyway. test/mpi_stale_names.py has the details.
+      # The ADRH leg: the modules are in the installed package and import; the suite's engine tests find them, and the glue
+      # modules beside them in the checkout, through PROTEUS_ENGINE_PATH (proteus/EngineSwitch.py, test/test_engine_switch.py).
+      - name: The ADRH kernel library imports (ADRH leg)
+        if: matrix.leg.adrh == 'yes'
+        shell: bash -l {0}
+        run: |
+          ADRH_DIR="$(cd "$(mktemp -d)" && python -c 'import os, proteus.adrh as a; print(os.path.dirname(a.__file__))')"
+          ls "$ADRH_DIR"
+          (cd "$(mktemp -d)" && python -c "import proteus.adrh.adrh_gen, proteus.adrh.adrh_kokkos as k; print(k.kokkos_info())")
+          echo "PROTEUS_ENGINE_PATH=$ADRH_DIR:$GITHUB_WORKSPACE/experimental/adrh" >> "$GITHUB_ENV"
+
       - name: Remove stale MPI shared-memory names (self-hosted macOS)
         if: runner.os == 'macOS' && runner.environment == 'self-hosted'
         shell: bash -l {0}
