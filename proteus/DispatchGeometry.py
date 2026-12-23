@@ -29,7 +29,7 @@ import os
 from proteus.Dispatch import DispatchError
 
 __all__ = ["GeometryError", "region_kind", "stored_prefix", "stored_element_size", "cells_of", "structured_spacing", "structured_options",
-           "polygon_domain", "stored_domain", "stored_files", "stored_dimension", "polygon_flags", "DROPPED_FORMATS"]
+           "polygon_domain", "stored_domain", "stored_files", "stored_dimension", "DROPPED_FORMATS"]
 
 
 class GeometryError(DispatchError):
@@ -184,21 +184,6 @@ def stored_domain(prefix, dim):
     domain.MeshOptions.he = stored_element_size(prefix)
     domain.polyfile = os.path.abspath(prefix)
     return domain
-
-
-def polygon_flags(region):
-    """The boundary flags a ``piecewise_linear`` region states: ``{"vertices": set, "segments": set, "facets": set}``
-    of the non-zero ones (a flag of 0 is no boundary condition's)."""
-    def flags(key, facets=False):
-        values = region.get(key) or []
-        out = set()
-        for v in values:
-            if isinstance(v, (list, tuple)):
-                out.update(int(w) for w in v)
-            else:
-                out.add(int(v))
-        return out - {0}
-    return {"vertices": flags("vertex_flags"), "segments": flags("segment_flags"), "facets": flags("facet_flags")}
 
 
 def _typed(value, where):

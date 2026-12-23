@@ -54,7 +54,9 @@ MPIEXEC = _mpiexec()
 def _env(**extra):
     env = dict(os.environ, OMP_NUM_THREADS="1", PETSC_OPTIONS="-mat_partitioning_type current")
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")       # triangle, tetgen
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (os.path.dirname(TEST), env.get("PYTHONPATH")) if p)
+    # the test process's own sys.path (the installed proteus in CI, the worktree with PYTHONPATH on a workstation):
+    # never the checkout, whose extensions are not built where proteus is installed
+    env["PYTHONPATH"] = os.pathsep.join([p for p in sys.path if p] + [env.get("PYTHONPATH", "")]).strip(os.pathsep)
     env.setdefault("FI_PROVIDER", "tcp")
     env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
     env.setdefault("PRTE_MCA_rmaps_default_mapping_policy", ":oversubscribe")
@@ -449,3 +451,91 @@ def test_a_hand_built_shallow_water_domain_is_meshed_by_element_size(tmp_path, r
     doc, split = _sw_split(tmp_path, block)
     with pytest.raises(RealizeError, match=words):
         shallow_water(doc, dispatch(doc, "convex_limited"), split, realization, "x", str(tmp_path))
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# the readers' own words, in process
+# --------------------------------------------------------------------------------------------------------------------
+
+def test_a_discrete_domain_or_an_unknown_kind_is_refused_by_name():
+    from proteus.DispatchGeometry import GeometryError, region_kind
+    with pytest.raises(GeometryError, match="discrete domain"):
+        region_kind({"domain": {"region": {"kind": "discrete"}}})
+    with pytest.raises(GeometryError, match="kind 'sphere'"):
+        region_kind({"domain": {"region": {"kind": "sphere"}}})
+    assert region_kind({"domain": {"lower": [0, 0], "upper": [1, 1]}}) == "box"
+    assert region_kind({"domain": {"region": {"kind": "file", "format": "tetgen", "path": "m"}}}) == "stored"
+    assert region_kind({"domain": {"region": {"kind": "piecewise_linear"}}}) == "polygon"
+
+
+def test_a_stored_mesh_is_named_with_or_without_its_extension_and_needs_its_bounds():
+    from proteus.DispatchGeometry import GeometryError, stored_prefix
+    domain = {"lower": [0, 0, 0], "upper": [1, 1, 1], "region": {"kind": "file", "format": "tetgen", "path": "a/m.node"}}
+    assert stored_prefix({"domain": domain}) == "a/m"
+    domain["region"]["path"] = "a/m.ele"
+    assert stored_prefix({"domain": domain}) == "a/m"
+    domain["region"]["path"] = "a/m"
+    assert stored_prefix({"domain": domain}) == "a/m"
+    assert stored_prefix({"domain": {"lower": [0, 0], "upper": [1, 1]}}) is None
+    del domain["lower"]
+    with pytest.raises(GeometryError, match="state the file domain's bounds"):
+        stored_prefix({"domain": domain})
+
+
+def test_the_dimension_of_a_stored_mesh_is_its_node_header(tmp_path):
+    from proteus.DispatchGeometry import GeometryError, stored_dimension
+    (tmp_path / "a.node").write_text("# a comment\n\n  4 3 0 1\n")
+    assert stored_dimension(str(tmp_path / "a")) == 3
+    (tmp_path / "b.node").write_text("# nothing here\n\n")
+    with pytest.raises(GeometryError, match=r"b\.node is empty"):
+        stored_dimension(str(tmp_path / "b"))
+
+
+def test_a_stored_domain_is_the_meshs_box_not_a_geometry(tmp_path):
+    from proteus.DispatchGeometry import stored_domain
+    (tmp_path / "m.node").write_text("3 2 0 1\n0 0 0 1\n1 1 0 1\n2 0 1 1\n")
+    (tmp_path / "m.ele").write_text("1 3 0\n0 0 1 2\n")
+    (tmp_path / "m.edge").write_text("0 0\n")
+    domain = stored_domain(str(tmp_path / "m"), 2)
+    assert domain.MeshOptions.genMesh is False
+    assert domain.polyfile == str(tmp_path / "m")
+
+
+def test_the_numbers_of_a_spec_read_from_a_file_are_made_integers_or_refused_by_name():
+    from proteus.DispatchGeometry import GeometryError, _typed
+    assert _typed([["0", "1", 2.0], ("3",)], "facets") == [[0, 1, 2], [3]]
+    for bad, words in ((True, "not an index"), (1.5, "not an integer"), ("x", "not an integer")):
+        with pytest.raises(GeometryError, match=words):
+            _typed([bad], "facets")
+
+
+def test_a_hand_built_domain_is_refused_where_the_tank_is_built(tmp_path):
+    """:func:`precheck` says it first; the tank builder says it too, for a caller that did not check."""
+    from proteus.DispatchRun import POLYGON_BOUNDARY, RealizeError, _tank
+    block = {"kind": "piecewise_linear", "vertices": [[0.0, 0.0], [3.22, 0.0], [3.22, 1.8], [0.0, 1.8]],
+             "segments": [[0, 1], [1, 2], [2, 3], [3, 0]], "segment_flags": [1, 2, 3, 4], "vertex_flags": [1, 1, 3, 3]}
+    _, split = _split(tmp_path, block)
+    with pytest.raises(RealizeError, match="hand-built"):
+        _tank(split, 0.4, "x", str(tmp_path), None)
+    assert "hand-built" in POLYGON_BOUNDARY
+
+
+def test_a_structured_tank_with_cells_that_do_not_fit_the_box_is_refused_where_it_is_built(tmp_path):
+    from proteus.DispatchRun import RealizeError, _tank
+    _, split = _split(tmp_path, {"kind": "box", "lower": [0.0, 0.0], "upper": [3.22, 1.8]})
+    with pytest.raises(RealizeError):
+        _tank(split, 0.4, "x", str(tmp_path), None, cells=[4, 4, 4])
+
+
+def test_a_shallow_water_run_of_a_3d_split_or_a_missing_stored_mesh_is_refused_by_name(tmp_path):
+    from proteus.Dispatch import dispatch
+    from proteus.DispatchRun import RealizeError, shallow_water
+    doc, split = _sw_split(tmp_path, {"kind": "box", "lower": [0.0, 0.0], "upper": [40.0, 10.0]})
+    split = dict(split, dim=3)
+    with pytest.raises(RealizeError, match="builds a 2-D box"):
+        shallow_water(doc, dispatch(doc, "convex_limited"), split, {"h": 2.0}, "x", str(tmp_path))
+    stored = {"kind": "file", "format": "tetgen", "path": str(tmp_path / "gone"),
+              "bounds": {"lower": [0.0, 0.0], "upper": [40.0, 10.0]}}
+    doc, split = _sw_split(tmp_path, stored, "{levels: 1}")
+    with pytest.raises(RealizeError, match=r"gone\.node does not exist"):
+        shallow_water(doc, dispatch(doc, "convex_limited"), split, {"levels": 1}, "x", str(tmp_path))
