@@ -15,9 +15,10 @@ from .EGeometry import enorm
 #  ? allow flux bc's to have type flags too?
 #
 #
-#: Flux classes that are not known to work on a partitioned mesh: 22 that no
+#: Flux classes that are not known to work on a partitioned mesh: ones that no
 #: model, test or document in this repository uses (checked 2026-10-25,
-#: boundary-condition pathways sweep), and HamiltonJacobi_DiagonalLesaintRaviart,
+#: boundary-condition pathways sweep; 3 of the 23 then listed were deleted by C50 round 2, the rest are kept
+#: until they are captured as ymf specs: CAPTURE_TABLE_C50), and HamiltonJacobi_DiagonalLesaintRaviart,
 #: which only DG models use and which the repository's own parallel runs replace
 #: with DoNothing. The exterior flux several of them apply to the faces between
 #: ranks is not known to be right there, so they refuse to be built on more than
@@ -25,10 +26,7 @@ from .EGeometry import enorm
 #: NumericalFlux) are unaffected. The unused ones are to be deleted in 2.0.
 UNUSED_FLUX_CLASSES_REFUSED_IN_PARALLEL = frozenset([
     "Advection_DiagonalUpwind_Diffusion_LDG",
-    "Advection_DiagonalUpwind_exterior",
-    "Advection_Diagonal_average",
     "ConstantAdvection_Diffusion_IIPG_exterior",
-    "ConstantAdvection_Diffusion_NIPG_exterior",
     "ConvexOneSonicPointNumericalFlux",
     "Curvature_exterior",
     "DarcyFCFF_IIPG_exterior",
@@ -807,72 +805,6 @@ class Advection_DiagonalUpwind(NF_base):
                                                                             ebqe[('dadvectiveFlux_left',ci,ci)],
                                                                             ebqe[('v',ci)],
                                                                             fluxJacobian_exterior[ci][ci])
-class Advection_Diagonal_average(NF_base):
-    def __init__(self,vt,getPointwiseBoundaryConditions,
-                 getAdvectiveFluxBoundaryConditions,
-                 getDiffusiveFluxBoundaryConditions):
-        NF_base.__init__(self,vt,getPointwiseBoundaryConditions,
-                 getAdvectiveFluxBoundaryConditions,
-                 getDiffusiveFluxBoundaryConditions)
-    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
-        for ci in range(self.nc):
-            cnumericalFlux.calculateInteriorNumericalAdvectiveFlux_average(self.mesh.interiorElementBoundariesArray,
-                                                                  self.mesh.elementBoundaryElementsArray,
-                                                                  self.mesh.elementBoundaryLocalElementBoundariesArray,
-                                                                  ebq['n'],
-                                                                  ebq[('u',ci)],
-                                                                  ebq[('f',ci)],
-                                                                  ebq[('df',ci,ci)],
-                                                                  ebq_global[('advectiveFlux',ci)],
-                                                                  ebq_global[('dadvectiveFlux_left',ci,ci)],
-                                                                  ebq_global[('dadvectiveFlux_right',ci,ci)])
-    def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
-        for ci in range(self.nc):
-            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
-            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
-                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
-                                    list(self.DOFBoundaryPointDictList[ci].values())):
-                #mwf debug
-                #print "Advection_DiagonalUpwind computing bcs eN=%d ebN=%d k=%d g=%s" % (eN,ebN,k,g(x,self.vt.timeIntegration.t))
-                self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
-        self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
-        if self.vt.movingDomain:
-            self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
-        for ci in range(self.nc):
-            cnumericalFlux.calculateExteriorNumericalAdvectiveFlux_average(self.mesh.exteriorElementBoundariesArray,
-                                                                           self.mesh.elementBoundaryElementsArray,
-                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
-                                                                           self.isDOFBoundary[ci],
-                                                                           inflowFlag[ci],
-                                                                           ebqe['n'],
-                                                                           self.ebqe[('u',ci)],
-                                                                           self.ebqe[('f',ci)],
-                                                                           self.ebqe[('df',ci,ci)],
-                                                                           ebqe[('u',ci)],
-                                                                           ebqe[('f',ci)],
-                                                                           ebqe[('df',ci,ci)],
-                                                                           ebqe[('advectiveFlux',ci)],
-                                                                           ebqe[('dadvectiveFlux_left',ci,ci)])
-    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
-        for ci in range(self.nc):
-            if self.vt.timeIntegration.advectionIsImplicit[ci]:
-                cnumericalFlux.updateInteriorNumericalAdvectiveFluxJacobian(self.mesh.interiorElementBoundariesArray,
-                                                                           self.mesh.elementBoundaryElementsArray,
-                                                                           self.mesh.elementBoundaryLocalElementBoundariesArray,
-                                                                           ebq_global[('dadvectiveFlux_left',ci,ci)],
-                                                                           ebq_global[('dadvectiveFlux_right',ci,ci)],
-                                                                           ebq[('v',ci)],
-                                                                           fluxJacobian[ci][ci])
-    def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
-        for ci in range(self.nc):
-            if self.vt.timeIntegration.advectionIsImplicit[ci]:
-                cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
-                                                                            self.mesh.elementBoundaryElementsArray,
-                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
-                                                                            inflowFlag[ci],
-                                                                            ebqe[('dadvectiveFlux_left',ci,ci)],
-                                                                            ebqe[('v',ci)],
-                                                                            fluxJacobian_exterior[ci][ci])
 class Advection_DiagonalUpwind_Diffusion_IIPG(NF_base):
     def __init__(self,vt,getPointwiseBoundaryConditions,
                  getAdvectiveFluxBoundaryConditions,
@@ -1116,23 +1048,6 @@ class Advection_DiagonalUpwind_Diffusion_NIPG(Advection_DiagonalUpwind_Diffusion
                                                          getDiffusiveFluxBoundaryConditions)
         self.includeBoundaryAdjoint=True
         self.boundaryAdjoint_sigma=-1.0
-
-class Advection_DiagonalUpwind_exterior(Advection_DiagonalUpwind):
-    hasInterior=False
-    def __init__(self,vt,getPointwiseBoundaryConditions,
-                 getAdvectiveFluxBoundaryConditions,
-                 getDiffusiveFluxBoundaryConditions,
-                 getPeriodicBoundaryConditions=None):
-        Advection_DiagonalUpwind.__init__(self,vt,getPointwiseBoundaryConditions,
-                                          getAdvectiveFluxBoundaryConditions,
-                                          getDiffusiveFluxBoundaryConditions,
-                                          getPeriodicBoundaryConditions)
-        self.hasInterior=False
-        self.outFlowOnly=True
-    def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
-        pass
-    def updateInteriorNumericalFluxJacobian(self,l2g,q,ebq,ebq_global,dphi,fluxJacobian,fluxJacobian_eb,fluxJacobian_hj):
-        pass
 
 class Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
     hasInterior=False
@@ -1843,21 +1758,6 @@ class Advection_LocalLaxFriedrichs_Diffusion_SIPG_exterior(Advection_LocalLaxFri
         self.penalty_constant = 100.0
         self.includeBoundaryAdjoint=True
         self.boundaryAdjoint_sigma=1.0
-
-class ConstantAdvection_Diffusion_NIPG_exterior(ConstantAdvection_Diffusion_IIPG_exterior):
-    def __init__(self,
-                 vt,
-                 getPointwiseBoundaryConditions,
-                 getAdvectiveFluxBoundaryConditions,
-                 getDiffusiveFluxBoundaryConditions):
-        ConstantAdvection_Diffusion_IIPG_exterior.__init__(self,
-                                                           vt,
-                                                           getPointwiseBoundaryConditions,
-                                                           getAdvectiveFluxBoundaryConditions,
-                                                           getDiffusiveFluxBoundaryConditions)
-        self.penalty_constant = 10.0
-        self.includeBoundaryAdjoint=True
-        self.boundaryAdjoint_sigma=-1.0
 
 class ConstantAdvection_Diffusion_SIPG_exterior(ConstantAdvection_Diffusion_IIPG_exterior):
     def __init__(self,

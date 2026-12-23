@@ -134,34 +134,7 @@ cdef void smootherWrappersjacobi_NR_solve(superluWrappers.cSparseMatrix sm,
     AS.Store = &sm.A
     cjacobi_NR_solve(&AS, &M[0], &R[0], &node_order[0], &dX[0])
 
-def nl_jacobi_NR_solve(A, R, node_order, w, tol, dX):
-    """
 
-    Arguments
-    ---------
-    A : superluWrappers.SparseMatrix
-    R : np.array double
-    node_order : np.array int
-    w : np.float
-    tol : np.float
-    dX : np.array double
-    """
-    smootherWrappersnl_jacobi_NR_solve(A._cSparseMatrix, R, node_order, w, tol, dX)
-
-cdef void smootherWrappersnl_jacobi_NR_solve(superluWrappers.cSparseMatrix sm,
-                                             DDATA R,
-                                             IDATA node_order,
-                                             double w,
-                                             double tol,
-                                             DDATA dX):
-    cdef SuperMatrix AS
-    AS.Stype = superluWrappers._SLU_NR
-    AS.Dtype = superluWrappers._SLU_D
-    AS.Mtype = superluWrappers._SLU_GE
-    AS.nrow = sm.dim[0]
-    AS.ncol = sm.dim[1]
-    AS.Store = &sm.A
-    cnl_jacobi_NR_solve(&AS, &R[0], &node_order[0], w, tol, &dX[0])
 
 def gauss_seidel_NR_prepare(A, w, tol, M):
     """

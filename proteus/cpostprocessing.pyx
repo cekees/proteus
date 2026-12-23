@@ -207,19 +207,6 @@ def getGlobalElementBoundaryRT0velocityValues(np.ndarray elementBoundaryElements
                                                  <double*>(rt0vdofs_element.data),
                                                  <double*>(v_elementBoundary_global.data))
     
-def getGlobalExteriorElementBoundaryRT0velocityValues(np.ndarray exteriorElementBoundariesArray,
-                                                      np.ndarray elementBoundaryElementsArray,
-                                                      np.ndarray x_elementBoundary_global,
-                                                      np.ndarray rt0vdofs_element,
-                                                      np.ndarray v_elementBoundary_global):
-    pp.getGlobalExteriorElementBoundaryRT0velocityValues(exteriorElementBoundariesArray.shape[0],
-                                                         v_elementBoundary_global.shape[1],
-                                                         v_elementBoundary_global.shape[2],
-                                                         <pp.proteus_index_t*>(elementBoundaryElementsArray.data),
-                                                         <pp.proteus_index_t*>(exteriorElementBoundariesArray.data),
-                                                         <double*>(x_elementBoundary_global.data),
-                                                         <double*>(rt0vdofs_element.data),
-                                                         <double*>(v_elementBoundary_global.data))
 
 def postProcessRT0potentialFromP1nc(np.ndarray uQuadratureWeights_element,
                                     np.ndarray elementBarycenters,
@@ -490,43 +477,7 @@ def getElementBDM2velocityValuesLagrangeRep(np.ndarray q_v,
                                                <double*>(p1_vdofs.data),
                                                <double*>(q_velocity.data))
     
-def getGlobalExteriorElementBoundaryBDM1velocityValuesLagrangeRep(np.ndarray elementBoundaryElementsArray,
-                                                                  np.ndarray exteriorElementBoundariesArray,
-                                                                  np.ndarray ebqe_v,
-                                                                  np.ndarray p1_vdofs,
-                                                                  np.ndarray ebqe_velocity):
-    cdef int nVDOFs_element = ebqe_velocity.shape[2]*(ebqe_velocity.shape[2]+1)
-    if p1_vdofs.ndim > 1:
-        assert nVDOFs_element == p1_vdofs.shape[1]
-    pp.getGlobalExteriorElementBoundaryBDM1velocityValuesLagrangeRep(ebqe_velocity.shape[0],
-                                                                     ebqe_velocity.shape[1],
-                                                                     ebqe_velocity.shape[2],
-                                                                     ebqe_v.shape[2],
-                                                                     nVDOFs_element,
-                                                                     <pp.proteus_index_t*>(elementBoundaryElementsArray.data),
-                                                                     <pp.proteus_index_t*>(exteriorElementBoundariesArray.data),
-                                                                     <double*>(ebqe_v.data),
-                                                                     <double*>(p1_vdofs.data),
-                                                                     <double*>(ebqe_velocity.data))
 
-def getGlobalElementBoundaryBDM1velocityValuesLagrangeRep(np.ndarray elementBoundaryElementsArray,
-                                                          np.ndarray exteriorElementBoundariesArray,
-                                                          np.ndarray ebqe_v,
-                                                          np.ndarray p1_vdofs,
-                                                          np.ndarray ebq_global_velocity):
-    cdef int nVDOFs_element = ebq_global_velocity.shape[2]*(ebq_global_velocity.shape[2]+1)
-    if p1_vdofs.ndim > 1:
-        assert nVDOFs_element == p1_vdofs.shape[1]
-    pp.getGlobalExteriorElementBoundaryBDM1velocityValuesLagrangeRep(ebqe_v.shape[0],
-                                                                     ebq_global_velocity.shape[1],
-                                                                     ebq_global_velocity.shape[2],
-                                                                     ebqe_v.shape[2],
-                                                                     nVDOFs_element,
-                                                                     <pp.proteus_index_t*>(elementBoundaryElementsArray.data),
-                                                                     <pp.proteus_index_t*>(exteriorElementBoundariesArray.data),
-                                                                     <double*>(ebqe_v.data),
-                                                                     <double*>(p1_vdofs.data),
-                                                                     <double*>(ebq_global_velocity.data))
 
 def getElementBoundaryBDM1velocityValuesLagrangeRep(np.ndarray elementBoundaryElementsArray,
                                                     np.ndarray exteriorElementBoundariesArray,
@@ -631,47 +582,7 @@ def getGlobalElementBoundaryRT0velocityValuesFluxRep(np.ndarray nodeArray,
                                                         <double*>(rt0vdofs_element.data),
                                                         <double*>(v_elementBoundary_global.data))
 
-def getGlobalExteriorElementBoundaryRT0velocityValuesFluxRep(np.ndarray nodeArray,
-                                                             np.ndarray elementNodesArray,
-                                                             np.ndarray elementBoundaryElementsArray,
-                                                             np.ndarray exteriorElementBoundariesArray,
-                                                             np.ndarray abs_det_J,
-                                                             np.ndarray x_ebqe,
-                                                             np.ndarray rt0vdofs_element,
-                                                             np.ndarray v_ebqe):
-    pp.getGlobalExteriorElementBoundaryRT0velocityValuesFluxRep(v_ebqe.shape[0],
-                                                                v_ebqe.shape[1],
-                                                                v_ebqe.shape[2],
-                                                                abs_det_J.shape[1],
-                                                                <double*>(nodeArray.data),
-                                                                <pp.proteus_index_t*>(elementNodesArray.data),
-                                                                <pp.proteus_index_t*>(elementBoundaryElementsArray.data),
-                                                                <pp.proteus_index_t*>(exteriorElementBoundariesArray.data),
-                                                                <double*>(abs_det_J.data),
-                                                                <double*>(x_ebqe.data),
-                                                                <double*>(rt0vdofs_element.data),
-                                                                <double*>(v_ebqe.data))
 
-def getRT0velocityValuesFluxRep_arbitraryElementMembership(np.ndarray nodeArray,
-                                                           np.ndarray elementNodesArray,
-                                                           np.ndarray abs_det_J,
-                                                           np.ndarray x,
-                                                           np.ndarray element_locations,
-                                                           np.ndarray rt0vdofs_element,
-                                                           np.ndarray v_element):
-    cdef int nPoints = x.size//x.shape[x.ndim-1]
-    pp.getRT0velocityValuesFluxRep_arbitraryElementMembership(elementNodesArray.shape[0],
-                                                              elementNodesArray.shape[1],
-                                                              nPoints,
-                                                              v_element.shape[1],
-                                                              abs_det_J.shape[1],
-                                                              <double*>(nodeArray.data),
-                                                              <pp.proteus_index_t*>(elementNodesArray.data),
-                                                              <double*>(abs_det_J.data),
-                                                              <double*>(x.data),
-                                                              <int*>(element_locations.data),
-                                                              <double*>(rt0vdofs_element.data),
-                                                              <double*>(v_element.data))
 
 def fluxCorrectionVelocityUpdate(np.ndarray interiorElementBoundaries,
                                  np.ndarray exteriorElementBoundaries,
@@ -1136,31 +1047,7 @@ def calculateConservationJacobianPWL_interiorBoundaries(np.ndarray interiorEleme
                                                            <double*>(n.data),
                                                            &nodeStarFactor.nsf)
 
-def _subdomain_U_copy_global2local(int max_nN_owned,
-                                   np.ndarray elementNodes,
-                                   np.ndarray nodeStarElements,
-                                   NodeStarFactor nodeStarFactor,
-                                   np.ndarray subdomain_U):
-    pp.subdomain_U_copy_global2local(max_nN_owned,
-                                     subdomain_U.shape[0],
-                                     subdomain_U.shape[1],
-                                     <pp.proteus_index_t*>(elementNodes.data),
-                                     <pp.proteus_index_t*>(nodeStarElements.data),
-                                     &nodeStarFactor.nsf,
-                                     <double*>(subdomain_U.data))
 
-def _subdomain_U_copy_local2global(int max_nN_owned,
-                                   np.ndarray elementNodes,
-                                   np.ndarray nodeStarElements,
-                                   NodeStarFactor nodeStarFactor,
-                                   np.ndarray subdomain_U):
-    pp.subdomain_U_copy_local2global(max_nN_owned,
-                                     subdomain_U.shape[0],
-                                     subdomain_U.shape[1],
-                                     <pp.proteus_index_t*>(elementNodes.data),
-                                     <pp.proteus_index_t*>(nodeStarElements.data),
-                                     &nodeStarFactor.nsf,
-                                     <double*>(subdomain_U.data))
 
 def calculateConservationResidualGlobalBoundaries(np.ndarray interiorElementBoundaries,
                                                   np.ndarray exteriorElementBoundaries,

@@ -145,27 +145,6 @@ cdef extern from "femIntegrals.h":
 				                           double *df1,
 				                           double *df2,
 				                           double *cfl)
-     int ccheckElementBoundaryAndExteriorElementBoundaryArraysSame "checkElementBoundaryAndExteriorElementBoundaryArraysSame"(int nElementBoundaries_element,
-								                                                              proteus_index_t nExteriorElementBoundaries_global,
-								                                                              int nQuadraturePoints_elementBoundary,
-								                                                              int nValuesPerQuadraturePoint,
-								                                                              double tolerance,
-								                                                              proteus_index_t *exteriorElementBoundariesArray,
-								                                                              proteus_index_t *elementBoundaryElementsArray,
-								                                                              int *elementBoundaryLocalElementBoundariesArray,
-								                                                              double *ebq_val,
-								                                                              double *ebqe_val,
-								                                                              proteus_index_t *firstBadIndex)
-     int ccheckGlobalElementBoundaryAndExteriorElementBoundaryArraysSame "checkGlobalElementBoundaryAndExteriorElementBoundaryArraysSame"(proteus_index_t nExteriorElementBoundaries_global,
-									                                                                  int nQuadraturePoints_elementBoundary,
-									                                                                  int nValuesPerQuadraturePoint,
-									                                                                  double tolerance,
-									                                                                  proteus_index_t *exteriorElementBoundariesArray,
-									                                                                  proteus_index_t *elementBoundaryElementsArray,
-									                                                                  int *elementBoundaryLocalElementBoundariesArray,
-									                                                                  double *ebq_global_val,
-									                                                                  double *ebqe_val,
-									                                                                  proteus_index_t *firstBadIndex)
      void ccalculateExteriorElementBoundaryStress3D "calculateExteriorElementBoundaryStress3D"(proteus_index_t nExteriorElementBoundaries_global,
 						                                               int nQuadraturePoints_elementBoundary,
 						                                               int *elementBoundaryMaterialTypes,
@@ -238,14 +217,6 @@ cdef extern from "femIntegrals.h":
                                                                            int nSpace_global,
                                                                            double *xiArray,
                                                                            int *permutations)
-     void cparametricMaps_getPermutationsGlobalExterior "parametricMaps_getPermutationsGlobalExterior"(int nElementBoundaryQuadraturePoints_elementBoundary,
-						                                                       int nSpace_global,
-						                                                       proteus_index_t nExteriorElementBoundaries_global,
-						                                                       proteus_index_t* exteriorElementBoundariesArray,
-						                                                       proteus_index_t* elementBoundaryElementsArray,
-						                                                       int* elementBoundaryLocalElementBoundariesArray,
-						                                                       double* xiArray,
-						                                                       int* permutations);
      void cgetPermutationsGlobal "getPermutationsGlobal"(proteus_index_t nElementBoundaries_global,
 				                         int nElementBoundaryQuadraturePoints_elementBoundary,
 				                         double* xArray,
@@ -699,23 +670,6 @@ cdef extern from "femIntegrals.h":
                                                                                              double* grad_v,
                                                                                              double* grad_w_dV,
                                                                                              double* jacobian_weak_residual)
-     void ccalculateScalarScalarProduct "calculateScalarScalarProduct"(proteus_index_t nElements_global,
-                                                                       int nQuadraturePoints_element,
-                                                                       double *s1,
-                                                                       double *s2,
-                                                                       double *sResult)
-     void ccalculateVectorScalarProduct "calculateVectorScalarProduct"(proteus_index_t nElements_global,
-                                                                       int nQuadraturePoints_element,
-                                                                       int nSpace,
-                                                                       double *v,
-                                                                       double *s,
-                                                                       double *vResult)
-     void ccalculateTensorScalarProduct "calculateTensorScalarProduct"(proteus_index_t nElements_global,
-                                                                       int nQuadraturePoints_element,
-                                                                       int nSpace,
-                                                                       double *t,
-                                                                       double *s,
-                                                                       double *tResult)
      void cupdateInteriorElementBoundaryFlux "updateInteriorElementBoundaryFlux"(proteus_index_t nInteriorElementBoundaries_global,
                                                                                  int nElementBoundaries_element,
                                                                                  int nQuadraturePoints_elementBoundary,
@@ -1093,16 +1047,6 @@ cdef extern from "femIntegrals.h":
                                                                                                                  double *dof,
                                                                                                                  double *grad_v,
                                                                                                                  double *grad_u)
-     void ccalculateFlowVelocity "calculateFlowVelocity"(proteus_index_t nElements_global,
-                                                         int nQuadraturePoints_element,
-                                                         int nSpace,
-                                                         double *f,
-                                                         double *a,
-                                                         double *grad_phi,
-                                                         double *v)
-     void cupdateAddJacobian_CSR "updateAddJacobian_CSR"(int jacIndex,
-                                                         double val,
-                                                         double *jac)
      void czeroJacobian_CSR "zeroJacobian_CSR"(proteus_index_t nNonzeros,
                                                double *jac)
      #void csetInflowFlux "setInflowFlux"(proteus_index_t nExteriorElementBoundaries_global,
@@ -1110,36 +1054,6 @@ cdef extern from "femIntegrals.h":
      #                                    proteus_index_t *exteriorElementBoundaries,
      #                                    double *inflowFlux,
      #                                    double *flux)
-     void ccalculateInteriorElementBoundaryVelocities "calculateInteriorElementBoundaryVelocities"(proteus_index_t nInteriorElementBoundaries_global,
-                                                                                                   int nElementBoundaries_element,
-                                                                                                   int nQuadraturePoints_elementBoundary,
-                                                                                                   int nSpace,
-                                                                                                   proteus_index_t *interiorElementBoundaries,
-                                                                                                   proteus_index_t *elementBoundaryElements,
-                                                                                                   int *elementBoundaryLocalElementBoundaries,
-                                                                                                   double *m,
-                                                                                                   double *a,
-                                                                                                   double *grad_phi,
-                                                                                                   double *f,
-                                                                                                   double *vAverage,
-                                                                                                   double *vJump,
-                                                                                                   double *mAverage,
-                                                                                                   double *mJump)
-     void ccalculateExteriorElementBoundaryVelocities "calculateExteriorElementBoundaryVelocities"(proteus_index_t nExteriorElementBoundaries_global,
-                                                                                                   int nElementBoundaries_element,
-                                                                                                   int nQuadraturePoints_elementBoundary,
-                                                                                                   int nSpace,
-                                                                                                   proteus_index_t *exteriorElementBoundaries,
-                                                                                                   proteus_index_t *elementBoundaryElements,
-                                                                                                   int *elementBoundaryLocalElementBoundaries,
-                                                                                                   double *m,
-                                                                                                   double *a,
-                                                                                                   double *grad_phi,
-                                                                                                   double *f,
-                                                                                                   double *vAverage,
-                                                                                                   double *vJump,
-                                                                                                   double *mAverage,
-                                                                                                   double *mJump)
      void ccalculateConservationResidualPWL "calculateConservationResidualPWL"(proteus_index_t nElements_global,
                                                                                proteus_index_t nInteriorElementBoundaries_global,
                                                                                proteus_index_t nExteriorElementBoundaries_global,
@@ -1198,16 +1112,6 @@ cdef extern from "femIntegrals.h":
                                                                        double *starR,
                                                                        double *starJ,
                                                                        double *starU)
-     void csetExteriorGlobalElementBoundaryVelocityValues "setExteriorGlobalElementBoundaryVelocityValues"(int updateFluxValues,
-                                                                                                           proteus_index_t nExteriorElementBoundaries_global,
-                                                                                                           int nQuadraturePoints_elementBoundary,
-                                                                                                           int nSpace,
-                                                                                                           proteus_index_t *exteriorElementBoundaries,
-                                                                                                           proteus_index_t *elementBoundaryElements,
-                                                                                                           int *elementBoundaryLocalElementBoundaries,
-                                                                                                           double *n,
-                                                                                                           double *vn_in,
-                                                                                                           double *v_out)
      void ccalculateDimensionlessNumbersADR "calculateDimensionlessNumbersADR"(proteus_index_t nElements_global,
                                                                                int nQuadraturePoints_element,
                                                                                int nSpace,
@@ -1603,16 +1507,6 @@ cdef extern from "femIntegrals.h":
 								                                                                   int * elementBoundaryLocalElementBoundaries,
 								                                                                   double * ebq_val,
 								                                                                   double * ebqe_val)
-     void ccopyExteriorElementBoundaryValuesToElementBoundaryValues "copyExteriorElementBoundaryValuesToElementBoundaryValues"(proteus_index_t nExteriorElementBoundaries_global,
-							                                                                       proteus_index_t nElements_global,
-							                                                                       int nElementBoundaries_element,
-							                                                                       int nQuadraturePoints_elementBoundary,
-							                                                                       int nValuesPerQuadraturePoint,
-							                                                                       proteus_index_t * exteriorElementBoundaries,
-							                                                                       proteus_index_t* elementBoundaryElements,
-							                                                                       int * elementBoundaryLocalElementBoundaries,
-							                                                                       double * ebqe_val,
-							                                                                       double * ebq_val)
      void ccopyExteriorElementBoundaryValuesToGlobalElementBoundaryValues "copyExteriorElementBoundaryValuesToGlobalElementBoundaryValues"(proteus_index_t nExteriorElementBoundaries_global,
 								                                                                           int nQuadraturePoints_elementBoundary,
 								                                                                           int nValuesPerQuadraturePoint,
@@ -1885,11 +1779,6 @@ cdef extern from "femIntegrals.h":
 							                                                                 double* grad_v,
 							                                                                 double* w_dS,
 							                                                                 double* grad_v_X_w_dS)
-     void ccalculateGlobalExteriorElementBoundaryIntegrationWeights "calculateGlobalExteriorElementBoundaryIntegrationWeights"(int nQuadraturePoints_elementBoundary,
-							                                                                       proteus_index_t nExteriorElementBoundaries_global,
-							                                                                       double* sqrt_det_g,
-							                                                                       double* referenceWeights,
-							                                                                       double* weights)
      void ccalculateFiniteElementFunctionValuesGlobalExteriorTrace "calculateFiniteElementFunctionValuesGlobalExteriorTrace"(int nQuadraturePoints_elementBoundary,
 							                                                                     int nDOF_trial_element,
 							                                                                     int nComponents,
@@ -2612,59 +2501,6 @@ def calculateCFLADR2speeds(np.ndarray elementDiameter,
 			    <double*> df1.data,
 			    <double*> df2.data,
 			    <double*> cfl.data)
-def checkElementBoundaryAndExteriorElementBoundaryArraysSame(double tolerance,
-							     np.ndarray exteriorElementBoundariesArray,
-							     np.ndarray elementBoundaryElementsArray,
-							     np.ndarray elementBoundaryLocalElementBoundariesArray,
-							     np.ndarray ebq_val,
-							     np.ndarray ebqe_val,
-							     np.ndarray firstBadIndex):
-    cdef int output
-    cdef int nElementBoundaries_element = ebq_val.shape[1]
-    cdef int nExteriorElementBoundaries_global = exteriorElementBoundariesArray.shape[0]
-    cdef int nQuadraturePoints_elementBoundary = ebqe_val.shape[1]
-    cdef int nValuesPerQuadraturePoint = 1
-    cdef int nd = ebqe_val.ndim
-    if nd > 2:
-        for i in range(2,nd):
-            nValuesPerQuadraturePoint *= ebqe_val.shape[i]
-    output = ccheckElementBoundaryAndExteriorElementBoundaryArraysSame(nElementBoundaries_element,
-								       nExteriorElementBoundaries_global,
-								       nQuadraturePoints_elementBoundary,
-								       nValuesPerQuadraturePoint,
-								       tolerance,
-								       <proteus_index_t*> exteriorElementBoundariesArray.data,
-								       <proteus_index_t*> elementBoundaryElementsArray.data,
-								       <int*> elementBoundaryLocalElementBoundariesArray.data,
-								       <double*> ebq_val.data,
-								       <double*> ebqe_val.data,
-								       <proteus_index_t*> firstBadIndex.data)
-    return output
-def checkGlobalElementBoundaryAndExteriorElementBoundaryArraysSame(double tolerance,
-								   np.ndarray exteriorElementBoundariesArray,
-								   np.ndarray elementBoundaryElementsArray,
-								   np.ndarray elementBoundaryLocalElementBoundariesArray,
-								   np.ndarray ebq_global_val,
-								   np.ndarray ebqe_val,
-								   np.ndarray firstBadIndex):
-    cdef int output
-    cdef int nExteriorElementBoundaries_global = exteriorElementBoundariesArray.shape[0]
-    cdef int nQuadraturePoints_elementBoundary = ebqe_val.shape[1]
-    cdef int nValuesPerQuadraturePoint = 1
-    cdef int nd = ebqe_val
-    if nd > 2:
-        for i in range(2,nd):
-            nValuesPerQuadraturePoint *= ebqe_val.shape[i]
-    output = ccheckGlobalElementBoundaryAndExteriorElementBoundaryArraysSame(nExteriorElementBoundaries_global,
-									     nQuadraturePoints_elementBoundary,
-									     nValuesPerQuadraturePoint,
-									     tolerance,
-									     <proteus_index_t*> exteriorElementBoundariesArray.data,
-									     <proteus_index_t*> elementBoundaryElementsArray.data,
-									     <int*> elementBoundaryLocalElementBoundariesArray.data,
-									     <double*> ebq_global_val.data,
-									     <double*> ebqe_val.data,
-									     <proteus_index_t*> firstBadIndex.data)
 def calculateExteriorElementBoundaryStress3D(np.ndarray elementBoundaryMaterialTypes,
 					     np.ndarray exteriorElementBoundaries,
 					     np.ndarray elementBoundaryElements,
@@ -2809,22 +2645,6 @@ def parametricMaps_getPermutations(np.ndarray xiArray,
                                     nSpace_global,
                                     <double*>xiArray.data,
                                     <int *>permutations.data)
-def parametricMaps_getPermutationsGlobalExterior(np.ndarray exteriorElementBoundariesArray,
-						 np.ndarray elementBoundaryElementsArray,
-						 np.ndarray elementBoundaryLocalElementBoundariesArray,
-						 np.ndarray xiArray,
-						 np.ndarray permutations):
-    nElementBoundaryQuadraturePoints_elementBoundary = xiArray.shape[1]
-    nSpace_global = xiArray.shape[2]
-    nExteriorElementBoundaries_global = exteriorElementBoundariesArray.shape[0]
-    cparametricMaps_getPermutationsGlobalExterior(nElementBoundaryQuadraturePoints_elementBoundary,
-						  nSpace_global,
-						  nExteriorElementBoundaries_global,
-                                                  <proteus_index_t*> exteriorElementBoundariesArray.data,
-						  <proteus_index_t*> elementBoundaryElementsArray.data,
-						  <int*> elementBoundaryLocalElementBoundariesArray.data,
-						  <double*> xiArray.data,
-						  <int*> permutations.data)
 def getPermutationsGlobal(np.ndarray xArray,
 			  np.ndarray xArrayNew,
 			  np.ndarray permutations):
@@ -3699,40 +3519,6 @@ def updateNumericalDiffusionJacobian_lowmem(np.ndarray numDiff,
                                              <double*> grad_v.data,
                                              <double*> grad_w_dV.data,
                                              <double*> jacobian_weak_residual.data)
-def calculateScalarScalarProduct(np.ndarray s1,
-                                 np.ndarray s2,
-                                 np.ndarray sResult):
-    cdef int nElements_global = s1.shape[0]
-    cdef int nQuadraturePoints_element = s1.shape[1]
-    ccalculateScalarScalarProduct(nElements_global,
-                                  nQuadraturePoints_element,
-                                  <double*>s1.data,
-                                  <double*>s2.data,
-                                  <double*>sResult.data)
-def calculateVectorScalarProduct(np.ndarray v,
-                                 np.ndarray s,
-                                 np.ndarray vResult):
-    cdef int nElements_global = v.shape[0]
-    cdef int nQuadraturePoints_element = v.shape[1]
-    cdef int nSpace = v.shape[2]
-    ccalculateVectorScalarProduct(nElements_global,
-                                  nQuadraturePoints_element,
-                                  nSpace,
-                                  <double*>v.data,
-                                  <double*>s.data,
-                                  <double*>vResult.data)
-def calculateTensorScalarProduct(np.ndarray t,
-                                 np.ndarray s,
-                                 np.ndarray tResult):
-    cdef int nElements_global = t.shape[0]
-    cdef int nQuadraturePoints_element = t.shape[1]
-    cdef int nSpace = t.shape[2]
-    ccalculateTensorScalarProduct(nElements_global,
-                                  nQuadraturePoints_element,
-                                  nSpace,
-                                  <double*>t.data,
-                                  <double*>s.data,
-                                  <double*>tResult.data)
 def updateInteriorElementBoundaryFlux(np.ndarray interiorElementBoundaries,
                                       np.ndarray elementBoundaryElements,
                                       np.ndarray elementBoundaryLocalElementBoundaries,
@@ -4614,94 +4400,12 @@ def calculateFiniteElementFunctionGradientValuesTrace(np.ndarray l2g,
                                                        <double*>dof.data,
                                                        <double*>grad_v.data,
                                                        <double*>grad_u.data)
-def calculateFlowVelocity(np.ndarray f,
-                          np.ndarray a,
-                          np.ndarray grad_phi,
-                          np.ndarray v):
-    cdef int nElements_global = f.shape[0]
-    cdef int nQuadraturePoints_element = f.shape[1]
-    cdef int nSpace = f.shape[2]
-    ccalculateFlowVelocity(nElements_global,
-                           nQuadraturePoints_element,
-                           nSpace,
-                           <double*>f.data,
-                           <double*>a.data,
-                           <double*>grad_phi.data,
-                           <double*>v.data)
-def updateAddJacobian_CSR(int jacIndex,
-                          double val,
-                          jac):
-    cdef np.ndarray rowptr, colind, jac_array
-    (rowptr,colind,jac_array) = jac.getCSRrepresentation()
-    cupdateAddJacobian_CSR(jacIndex,
-                           val,
-                           <double*>jac_array.data)
 def zeroJacobian_CSR(proteus_index_t nNonzeros,
                      jac):
     cdef np.ndarray rowptr, colind, jac_array
     (rowptr,colind,jac_array) = jac.getCSRrepresentation()
     czeroJacobian_CSR(nNonzeros,
                       <double*>jac_array.data)
-def calculateInteriorElementBoundaryVelocities(proteus_index_t nInteriorElementBoundaries_global,
-                                               int nElementBoundaries_element,
-                                               int nQuadraturePoints_elementBoundary,
-                                               int nSpace,
-                                               np.ndarray interiorElementBoundaries,
-                                               np.ndarray elementBoundaryElements,
-                                               np.ndarray elementBoundaryLocalElementBoundaries,
-                                               np.ndarray m,
-                                               np.ndarray a,
-                                               np.ndarray grad_phi,
-                                               np.ndarray f,
-                                               np.ndarray vAverage,
-                                               np.ndarray vJump,
-                                               np.ndarray mAverage,
-                                               np.ndarray mJump):
-    ccalculateInteriorElementBoundaryVelocities(nInteriorElementBoundaries_global,
-                                                nElementBoundaries_element,
-                                                nQuadraturePoints_elementBoundary,
-                                                nSpace,
-                                                <proteus_index_t*>interiorElementBoundaries.data,
-                                                <proteus_index_t*>elementBoundaryElements.data,
-                                                <int *>elementBoundaryLocalElementBoundaries.data,
-                                                <double*>m.data,
-                                                <double*>a.data,
-                                                <double*>grad_phi.data,
-                                                <double*>f.data,
-                                                <double*>vAverage.data,
-                                                <double*>vJump.data,
-                                                <double*>mAverage.data,
-                                                <double*>mJump.data)
-def calculateExteriorElementBoundaryVelocities(proteus_index_t nExteriorElementBoundaries_global,
-                                               int nElementBoundaries_element,
-                                               int nQuadraturePoints_elementBoundary,
-                                               int nSpace,
-                                               np.ndarray exteriorElementBoundaries,
-                                               np.ndarray elementBoundaryElements,
-                                               np.ndarray elementBoundaryLocalElementBoundaries,
-                                               np.ndarray m,
-                                               np.ndarray a,
-                                               np.ndarray grad_phi,
-                                               np.ndarray f,
-                                               np.ndarray vAverage,
-                                               np.ndarray vJump,
-                                               np.ndarray mAverage,
-                                               np.ndarray mJump):
-    ccalculateExteriorElementBoundaryVelocities(nExteriorElementBoundaries_global,
-                                                nElementBoundaries_element,
-                                                nQuadraturePoints_elementBoundary,
-                                                nSpace,
-                                                <proteus_index_t*>exteriorElementBoundaries.data,
-                                                <proteus_index_t*>elementBoundaryElements.data,
-                                                <int *>elementBoundaryLocalElementBoundaries.data,
-                                                <double*>m.data,
-                                                <double*>a.data,
-                                                <double*>grad_phi.data,
-                                                <double*>f.data,
-                                                <double*>vAverage.data,
-                                                <double*>vJump.data,
-                                                <double*>mAverage.data,
-                                                <double*>mJump.data)
 def calculateConservationResidualPWL(proteus_index_t nElements_global,
                                      proteus_index_t nInteriorElementBoundaries_global,
                                      proteus_index_t nExteriorElementBoundaries_global,
@@ -4818,26 +4522,6 @@ def calculateConservationFluxPWL(proteus_index_t nNodes_global,
                                   <double*>starR.data,
                                   <double*>starJ.data,
                                   <double*>starU.data)
-def setExteriorGlobalElementBoundaryVelocityValues(int updateFluxValues,
-                                                   proteus_index_t nExteriorElementBoundaries_global,
-                                                   int nQuadraturePoints_elementBoundary,
-                                                   int nSpace,
-                                                   np.ndarray exteriorElementBoundaries,
-                                                   np.ndarray elementBoundaryElements,
-                                                   np.ndarray elementBoundaryLocalElementBoundaries,
-                                                   np.ndarray n,
-                                                   np.ndarray vn_in,
-                                                   np.ndarray v_out):
-    csetExteriorGlobalElementBoundaryVelocityValues(updateFluxValues,
-                                                    nExteriorElementBoundaries_global,
-                                                    nQuadraturePoints_elementBoundary,
-                                                    nSpace,
-                                                    <proteus_index_t*>exteriorElementBoundaries.data,
-                                                    <proteus_index_t*>elementBoundaryElements.data,
-                                                    <int *>elementBoundaryLocalElementBoundaries.data,
-                                                    <double*>n.data,
-                                                    <double*>vn_in.data,
-                                                    <double*>v_out.data)
 def calculateDimensionlessNumbersADR(proteus_index_t nElements_global,
                                      int nQuadraturePoints_element,
                                      int nSpace,
@@ -5671,30 +5355,6 @@ def copyExteriorElementBoundaryValuesFromElementBoundaryValues(np.ndarray exteri
 							        <int*> elementBoundaryLocalElementBoundaries.data,
 							        <double*> ebq_val.data,
 							        <double*> ebqe_val.data)
-def copyExteriorElementBoundaryValuesToElementBoundaryValues(np.ndarray exteriorElementBoundaries,
-							     np.ndarray elementBoundaryElements,
-							     np.ndarray elementBoundaryLocalElementBoundaries,
-							     np.ndarray  ebqe_val,
-							     np.ndarray  ebq_val):
-    cdef int nExteriorElementBoundaries_global = exteriorElementBoundaries.shape[0]
-    cdef int nElements_global = ebq_val.shape[0]
-    cdef int nElementBoundaries_element = ebq_val.shape[1]
-    cdef int nQuadraturePoints_elementBoundary = ebq_val.shape[2]
-    cdef int nValuesPerQuadraturePoint = 1
-    cdef int nd = ebq_val.ndim
-    if nd > 3:
-        for i in range(3,nd):
-            nValuesPerQuadraturePoint *= ebq_val.shape[i]
-    ccopyExteriorElementBoundaryValuesToElementBoundaryValues(nExteriorElementBoundaries_global,
-							      nElements_global,
-							      nElementBoundaries_element,
-							      nQuadraturePoints_elementBoundary,
-							      nValuesPerQuadraturePoint,
-							      <proteus_index_t*> exteriorElementBoundaries.data,
-							      <proteus_index_t*> elementBoundaryElements.data,
-							      <int*> elementBoundaryLocalElementBoundaries.data,
-							      <double*> ebqe_val.data,
-							      <double*> ebq_val.data)
 def copyExteriorElementBoundaryValuesToGlobalElementBoundaryValues(np.ndarray exteriorElementBoundaries,
 								   np.ndarray elementBoundaryElements,
 								   np.ndarray elementBoundaryLocalElementBoundaries,
@@ -6077,16 +5737,6 @@ def calculateGradShape_X_weightedShapeGlobalExteriorTrace(np.ndarray exteriorEle
 							   <double*> grad_v.data,
 							   <double*> w_dS.data,
 							   <double*> grad_v_X_w_dS.data)
-def calculateGlobalExteriorElementBoundaryIntegrationWeights(int nQuadraturePoints_elementBoundary,
-							     proteus_index_t nExteriorElementBoundaries_global,
-							     np.ndarray sqrt_det_g,
-							     np.ndarray referenceWeights,
-							     np.ndarray weights):
-    ccalculateGlobalExteriorElementBoundaryIntegrationWeights(nQuadraturePoints_elementBoundary,
-							      nExteriorElementBoundaries_global,
-							      <double*> sqrt_det_g.data,
-							      <double*> referenceWeights.data,
-							      <double*> weights.data)
 def calculateFiniteElementFunctionValuesGlobalExteriorTrace(np.ndarray exteriorElementBoundariesArray,
 							    np.ndarray elementBoundaryElementsArray,
 							    np.ndarray elementBoundaryLocalElementBoundariesArray,

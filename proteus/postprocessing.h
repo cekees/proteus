@@ -733,14 +733,6 @@ extern void postprocessDiffusiveVelocityPointEval_sd(int nPoints,
                                                      const double* a,
                                                      const double* grad_phi,
                                                      double * velocity);
-extern void getGlobalExteriorElementBoundaryRT0velocityValues(proteus_index_t nExteriorElementBoundaries_global,
-                                                              int nPoints_elementBoundary,
-                                                              int nSpace,
-                                                              proteus_index_t * elementBoundaryElementsArray,
-                                                              proteus_index_t * exteriorElementBoundariesArray,
-                                                              double * x_elementBoundary_global,
-                                                              double * rt0vdofs_element,
-                                                              double * v_elementBoundary_global);
 extern void buildLocalBDM2projectionMatrices(int degree,
                                              proteus_index_t nElements_global,
                                              int nElementBoundaries_element,
@@ -804,16 +796,6 @@ extern void getElementBDM2velocityValuesLagrangeRep(proteus_index_t nElements_gl
                                                     double * q_v, /*scalar P^1 shape fncts*/
                                                     double * p1_velocity_dofs,
                                                     double * q_velocity);
-extern void getGlobalExteriorElementBoundaryBDM1velocityValuesLagrangeRep(proteus_index_t nExteriorElementBoundaries_global,
-                                                                          int nQuadraturePoints_elementBoundary,
-                                                                          int nSpace,
-                                                                          int nDOF_trial_element,
-                                                                          int nVDOF_element,
-                                                                          proteus_index_t *elementBoundaryElementsArray,
-                                                                          proteus_index_t *exteriorElementBoundariesArray,
-                                                                          double * ebqe_v, /*scalar P^1 shape fncts*/
-                                                                          double * p1_velocity_dofs,
-                                                                          double * ebqe_velocity);
 
 extern void getElementBoundaryBDM1velocityValuesLagrangeRep(proteus_index_t nElements_global,
                                                             int nBoundaries_Element,
@@ -826,30 +808,6 @@ extern void getElementBoundaryBDM1velocityValuesLagrangeRep(proteus_index_t nEle
                                                             double * ebq_v, /*scalar P^1 shape fncts*/
                                                             double * p1_velocity_dofs,
                                                             double * ebq_velocity);
-extern void getGlobalExteriorElementBoundaryRT0velocityValuesFluxRep(proteus_index_t nExteriorElementBoundaries_global,
-                                                                     int nPoints_elementBoundary_global,
-                                                                     int nSpace,
-                                                                     int nDetVals_element,
-                                                                     double * nodeArray,
-                                                                     proteus_index_t *elementNodesArray,
-                                                                     proteus_index_t *elementBoundaryElementsArray,
-                                                                     proteus_index_t* exteriorElementBoundariesArray,
-                                                                     double * abs_det_J,
-                                                                     double * x_ebqe,
-                                                                     double * rt0vdofs_element,
-                                                                     double * v_ebqe);
-extern void getRT0velocityValuesFluxRep_arbitraryElementMembership(proteus_index_t nElements_global,
-                                                                   int nElementBoundaries_element,
-                                                                   int nPoints,
-                                                                   int nSpace,
-                                                                   int nDetVals_element,
-                                                                   const double * nodeArray,
-                                                                   const proteus_index_t * elementNodesArray,
-                                                                   const double * abs_det_J,
-                                                                   const double * x,
-                                                                   const int * element_locations,
-                                                                   const double * rt0vdofs_element,
-                                                                   double * v_element);
 extern void calculateConservationResidualPWL_interiorBoundaries(proteus_index_t nElements_global,
                                                                 proteus_index_t nInteriorElementBoundaries_global,
                                                                 proteus_index_t nExteriorElementBoundaries_global,

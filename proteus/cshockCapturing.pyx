@@ -64,15 +64,6 @@ cdef extern from "shockCapturing.h":
                                                 double* strong_residual,
                                                 double* grad_u,
                                                 double* numDiff)
-    void ccalculateNumericalDiffusionHJV2 "calculateNumericalDiffusionHJV2"(proteus_index_t nElements_global,
-                                                int nQuadraturePoints_element,
-                                                char shockCapturing,
-                                                double shockCapturingDiffusion,
-                                                double* elementDiameter,
-                                                double* strong_residual,
-                                                double* mt,
-                                                double* H,
-                                                double* numDiff)
 ###11111111111
 def calculateNumericalDiffusionResGrad(double shockCapturingDiffusion,
                                         np.ndarray elementDiameter,
@@ -118,22 +109,6 @@ def calculateNumericalDiffusionHJ(char shockCapturing,
                                         np.ndarray H,
                                         np.ndarray numDiff):
     ccalculateNumericalDiffusionHJ(H.shape[0],
-                                    H.shape[1],
-                                    shockCapturing,
-                                    shockCapturingDiffusion,
-                                    <double*> elementDiameter.data,
-                                    <double*> strong_residual.data,
-                                    <double*> mt.data,
-                                    <double*> H.data,
-                                    <double*> numDiff.data)
-def calculateNumericalDiffusionHJV2(char shockCapturing,
-                                    double shockCapturingDiffusion,
-                                    np.ndarray elementDiameter,
-                                    np.ndarray strong_residual,
-                                    np.ndarray mt,
-                                    np.ndarray H,
-                                    np.ndarray numDiff):
-    ccalculateNumericalDiffusionHJV2(H.shape[0],
                                     H.shape[1],
                                     shockCapturing,
                                     shockCapturingDiffusion,

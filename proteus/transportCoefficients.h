@@ -221,37 +221,6 @@ extern void nonlinearADR_pqrstEvaluate(
   double *r,
   double *dr
 );
-extern void nonlinearADR_pqrstDualEvaluate(
-  const int nPoints,
-  const int nSpace,
-  const double M,
-  const double *A,
-  const double *B,
-  const double C,
-  const double p1,
-  const double q1,
-  const double r1,
-  const double s1,
-  const double t1,
-  const double p2,
-  const double q2,
-  const double r2,
-  const double s2,
-  const double t2,
-  const double t,
-  const double *x,
-  const double *u,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi,
-  double *r,
-  double *dr
-);
 extern void unitSquareRotationEvaluate(
   const int nPoints,
   const int nSpace,
@@ -261,51 +230,6 @@ extern void unitSquareRotationEvaluate(
   double *dm,
   double *f,
   double *df
-);
-extern void rotatingPulseVelEvaluate(
-  const int nPoints,
-  const int nSpace,
-  const double self_a,
-  const double *x,
-  const double *u,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi
-);
-extern void disRotatingPulseVelEvaluate(
-  const int nPoints,
-  const int nSpace,
-  const double self_a,
-  const double *x,
-  const double *u,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi
-);
-extern void disVelEvaluate(
-  const int nPoints,
-  const int nSpace,
-  const double self_a,
-  const double *x,
-  const double *u,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi
 );
 extern void burgersDiagonalVelEvaluate(
   const int nPoints,
@@ -320,88 +244,6 @@ extern void burgersDiagonalVelEvaluate(
   double *a,
   double *phi,
   double *dphi
-);
-extern void twophasePotentialFlowEvaluate(
-  int nPoints,
-  int nSpace,
-  double *M,
-  double *A,
-  double *B,
-  double *Bcon,
-  double *C,
-  double t,
-  double *x,
-  double *u,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi,
-  double *r,
-  double *dr
-);
-extern void twophasePotentialFlowUpdateFreeSurface(
-  int nPoints,
-  int nSpace,
-  double eps,
-  double *u_levelSet,
-  double M1,
-  double M2,
-  double *M,
-  double *A1,
-  double *A2,
-  double *A,
-  double *B1,
-  double *B2,
-  double *B,
-  double *Bcon1,
-  double *Bcon2,
-  double *Bcon,
-  double C1,
-  double C2,
-  double *C
-);
-extern void twophaseLevelSetCoefficientsUpdateVelocity(
-  int nPoints,
-  int nSpace,
-  double v_scale,
-  double *vIn,
-  double *vOut
-);
-extern void twophaseLevelSetCoefficientsEvaluate(
-  int nPoints,
-  int nSpace,
-  double *B,
-  double t,
-  double *x,
-  double *u,
-  double *grad_u,
-  double *m,
-  double *dm,
-  double *h,
-  double *dh,
-  double *rh
-);
-extern void twophaseLevelSetCoefficientsEvaluateCI(
-  int nPoints,
-  int nSpace,
-  double *B,
-  double t,
-  double *x,
-  double *u,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi,
-  double *r,
-  double *dr
 );
 extern void ncLevelSetCoefficientsEvaluate(
   int nPoints,
@@ -439,18 +281,6 @@ extern void twophaseSignedDistanceCoefficientsUpdateSignFunction(
   double *u_levelSet,
   double *S
 );
-extern void twophaseSignedDistanceCoefficientsEvaluate(
-  int nPoints,
-  int nSpace,
-  double *S,
-  double *u,
-  double *grad_u,
-  double *m,
-  double *dm,
-  double *h,
-  double *dh,
-  double *rh
-);
 extern void redistanceLevelSetCoefficientsEvaluate(
   int nPoints,
   int nSpace,
@@ -463,52 +293,6 @@ extern void redistanceLevelSetCoefficientsEvaluate(
   double *H,
   double *dH,
   double *r
-);
-extern void darcySharpInterfaceFlowEvaluate(
-  int nPoints,
-  int nSpace,
-  double Km,
-  double rhoM,
-  double Kp,
-  double rhoP,
-  double eps,
-  double *gravity_u,
-  double *u,
-  double *gradu,
-  double *u_levelSet,
-  double *phi_pot,
-  double *a,
-  double *f,
-  double *r,
-  double *m,
-  double *dphi_pot,
-  double *da,
-  double *df,
-  double *dr,
-  double *dm
-);
-extern void darcySharpInterfaceFlowImEvaluate(
-  int nPoints,
-  int nSpace,
-  double Km,
-  double rhoM,
-  double Kp,
-  double rhoP,
-  double eps,
-  double *gravity_u,
-  double *u,
-  double *gradu,
-  double *u_levelSet,
-  double *phi_pot,
-  double *a,
-  double *f,
-  double *r,
-  double *m,
-  double *dphi_pot,
-  double *da,
-  double *df,
-  double *dr,
-  double *dm
 );
 extern void conservativeHeadRichardsMualemVanGenuchtenHomEvaluate(
   const int nPoints,
@@ -704,45 +488,6 @@ extern void conservativeHeadRichardsBrooksCoreyBurdineHomEvaluate(
   const double *gravity,
   const double lambda,
   const double pd,
-  const double thetaR,
-  const double thetaSR,
-  const double KWs,
-  double *u,
-  double *mass,
-  double *dmass,
-  double *f,
-  double *df,
-  double *a,
-  double *da
-);
-extern void conservativeSatRichardsBrooksCoreyBurdineHomEvaluate(
-  const int nPoints,
-  const int nSpace,
-  const double rho,
-  const double *gravity,
-  const double lambda,
-  const double pd,
-  const double thetaR,
-  const double thetaSR,
-  const double KWs,
-  double *u,
-  double *mass,
-  double *dmass,
-  double *f,
-  double *df,
-  double *a,
-  double *da,
-  double *phi,
-  double *dphi
-);
-extern void conservativeHeadRichardsBCBfromMVGHomEvaluate(
-  const int nPoints,
-  const int nSpace,
-  const double rho,
-  const double *gravity,
-  const double alpha,
-  const double n,
-  const double m,
   const double thetaR,
   const double thetaSR,
   const double KWs,
@@ -1438,20 +1183,6 @@ extern void constantVelocityLevelSetEvaluate(
   double *H,
   double *dH
 );
-extern void constantNormalVelocityLevelSetEvaluate(
-  const int nPoints,
-  const int nSpace,
-  double b,
-  const double *x,
-  const double *u,
-  const double *gradu,
-  double *m,
-  double *dm,
-  double *f,
-  double *df,
-  double *H,
-  double *dH
-);
 extern void unitSquareVortexLevelSetEvaluate(
   const int nPoints,
   const int nSpace,
@@ -1860,15 +1591,6 @@ extern void burgersDiagonalVelHJEvaluate(const int nPoints,
 					 double *phi,
 					 double *dphi);
 
-extern void HJBurgersEvaluate(const int nPoints,
-			      const int nSpace,
-			      const double offset,
-			      const double *u,
-			      const double *gradu,
-			      double *m,
-			      double *dm,
-			      double *H,
-			      double *dH);
 extern void kEpsilon_2D_Evaluate(int nPoints,
 				 int nSpace,
 				 double sigma_k,
@@ -2777,45 +2499,6 @@ extern void kEpsilon_3D_Evaluate_sd(int nPoints,
 			     double *r_e,
 			     double *dr_e_dk,
 				    double *dr_e_de);
-extern void kEpsilon_3D_Evaluate(int nPoints,
-			     int nSpace,
-			     double sigma_k,
-			     double sigma_e,
-			     double c_1,
-			     double c_2,
-			     double c_mu,
-			     double c_e,
-			     double nu,
-			     double *velocity,
-			     double *gradu,
-			     double *gradv,
-			     double *gradw,
-			     double *k,
-			     double *epsilon,
-			     double *m_k,
-			     double *dm_k,
-			     double *m_e,
-			     double *dm_e,
-			     double *phi_k,
-			     double *dphi_k,
-			     double *phi_e,
-			     double *dphi_e,
-			     double *f_k,
-			     double *df_k,
-			     double *f_e,
-			     double *df_e,
-			     double *a_k,
-			     double *da_k_dk,
-			     double *da_k_de,
-			     double *a_e,
-			     double *da_e_dk,
-			     double *da_e_de,
-			     double *r_k,
-			     double *dr_k_dk,
-			     double *dr_k_de,
-			     double *r_e,
-			     double *dr_e_dk,
-				 double *dr_e_de);
 extern void kEpsilon_k_2D_Evaluate_sd(int nPoints,
 			       int nSpace,
 			       double sigma_k,
@@ -2970,16 +2653,6 @@ extern void ReynoldsAveragedNavierStokes_kEpsilon_3D_Update_sd(const int nPoints
 							double *mom_u_source,
 							double *mom_v_source,
 							       double *mom_w_source);
-
-extern void scriptedSphereMotionSignedDistance(const int nPoints,
-					const double t,
-					const int nSpace,
-					const int nSpheres,
-					const double * radii,
-					const double * centers,
-					const double * x,
-					double * phi,
-					       double * n);
 
 extern void shallowWater_1D_Evaluate(const int nPoints,
                               const double h_eps,
@@ -3270,29 +2943,6 @@ extern void eddyViscosity_3D_Update_sd(const int nPoints,
 				double *mom_vw_diff_ten,
 				double *mom_wu_diff_ten,
 				       double *mom_wv_diff_ten);
-extern void calculateWaveFunction3d_ref(//mesh rep 
-				 int nElements_global,
-				 int nDOF_element_mesh,
-				 int nQuadraturePoints_element,
-				 const double* mesh_trial_ref,
-				 const double* mesh_dof,
-				 const int* mesh_l2g,
-				 const double* elementDiametersArray,
-				 //
-				 const double* omega_s_x, //source region (rectangular)
-				 const double* omega_s_y,
-				 const double* omega_s_z,
-				 double t,
-				 int waveFlag, //1 secondOrderStokes
-				               //2 solitaryWave
-                                               //0 monochromaticWave
-				 double epsFact,
-				 double waveHeight,
-				 double waveCelerity,
-				 double waveFrequency,
-				 double waveNumber,
-				 double waterDepth,
-				 double* source);
 extern void Mass_2D_Evaluate(const int nPoints,
 		      double rho,
 		      double *p,

@@ -230,7 +230,6 @@ extern void calculateExteriorNumericalDiffusiveFlux_LDG_upwind(
                                                         );
 
 
-
 extern void updateGlobalExteriorNumericalDiffusiveFluxJacobian(int scale_penalty,
                                                         double penalty_floor,
                                                         proteus_index_t nExteriorElementBoundaries_global,
@@ -269,7 +268,6 @@ extern void updateInteriorTwoSidedNumericalFluxJacobian(proteus_index_t nInterio
                                                         double* dflux_right,
                                                         double* v,
                                                         double* fluxJacobian_2sided);
-
 
 
 extern void calculateGlobalExteriorNumericalAdvectiveFlux_NoBC(proteus_index_t nExteriorElementBoundaries_global,
@@ -2061,29 +2059,6 @@ extern void calculateGlobalExteriorNumericalFluxDarcySplitPressure_sd(proteus_in
                                     const double* psi_n,
                                     const double* penalty,
                                     double*  diffusiveFlux);
-extern void updateGlobalExteriorNumericalDiffusiveFluxWithUpwindingJacobian_sd(int scale_penalty,
-                                        double penalty_floor,
-                                        proteus_index_t nExteriorElementBoundaries_global,
-                                        int nQuadraturePoints_elementBoundary,
-                                        int nDOF_trial_element,
-                                        int nSpace,
-                                        proteus_csr_index_t* rowptr,
-                                        proteus_csr_index_t* colind,
-                                        proteus_index_t* l2g,
-                                        proteus_index_t* exteriorElementBoundaries,
-                                        proteus_index_t* elementBoundaryElements,
-                                        int* elementBoundaryLocalElementBoundaries,
-                                        int* isDOFBoundary,
-                                        int* fluxBoundaryFlag,
-                                        double* n,
-                                        double* a,
-                                        double* da,
-                                        double* grad_phi,
-                                        double* dphi,
-                                        double* v,
-                                        double* grad_v,
-                                        double* penalty,
-                                        double* fluxJacobian);
 extern void calculateGlobalExteriorNumericalAdvectiveFluxStokes2D(proteus_index_t nExteriorElementBoundaries_global,
                                 int nQuadraturePoints_elementBoundary,
                                 int nSpace,
@@ -2125,38 +2100,4 @@ extern void calculateInteriorNumericalAdvectiveFluxRusanov(double safetyFactor,
                             double* flux,
                             double* dflux_left,
                             double* dflux_right);
-void applySeepageFace(proteus_index_t nExteriorElementBoundaries_global,
-		      int nQuadraturePoints_elementBoundary,
-		      int nSpace,
-		      proteus_index_t* exteriorElementBoundaries,
-		      proteus_index_t* elementBoundaryElements,
-		      int* elementBoundaryLocalElementBoundaries,
-		      int* isSeepageFace,
-		      int* isDOFBoundary,
-		      double epsFact,
-		      double* elementDiameters,
-		      double* g,
-		      double* n,
-		      double* grad_u,
-		      double* u,
-		      double* advectiveFlux,
-		      double* diffusiveFlux);
-void applySeepageFaceJacobian(proteus_index_t nExteriorElementBoundaries_global,
-			      int nQuadraturePoints_elementBoundary,
-			      int nDOF_trial_element,
-			      int nSpace,
-			      proteus_index_t* exteriorElementBoundaries,
-			      proteus_index_t* elementBoundaryElements,
-			      int* elementBoundaryLocalElementBoundaries,
-			      int* isSeepageFace,
-			      double epsFact,
-			      double* elementDiameters,
-			      double* g,
-			      double* n,
-			      double* grad_u,
-			      double* u,
-			      double* advectiveFlux,
-			      double* diffusiveFlux,
-			      double* v,
-			      double* fluxJacobian);
 #endif

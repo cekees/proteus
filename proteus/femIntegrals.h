@@ -39,8 +39,6 @@ extern void     updateGlobalJacobianFromInteriorElementBoundaryFluxJacobian_2sid
 extern void     updateGlobalJacobianFromInteriorElementBoundaryFluxJacobian_2sided_dense(proteus_index_t nInteriorElementBoundaries_global, int nElementBoundaries_element, int nQuadraturePoints_elementBoundary, int nDOF_test_element, int nDOF_trial_element, proteus_index_t offset_r, proteus_index_t stride_r, proteus_index_t offset_u, proteus_index_t stride_u, proteus_index_t nFreeVDOF_global, proteus_index_t *interiorElementBoundaries, proteus_index_t *elementBoundaryElements, int *elementBoundaryLocalElementBoundaries, int *nFreeDOF_element_r, int *freeLocal_r, proteus_index_t *freeGlobal_r, int *nFreeDOF_element_u, int *freeLocal_u, proteus_index_t *freeGlobal_u, double *elementBoundaryFluxJacobian_2sided, double *w_dS, double *jac);
 extern void     updateInteriorTwoSidedElementBoundaryFlux(proteus_index_t nInteriorElementBoundaries_global, int nElementBoundaries_element, int nQuadraturePoints_elementBoundary, int nDOF_test_element, proteus_index_t *interiorElementBoundaries, proteus_index_t *elementBoundaryElements, int *elementBoundaryLocalElementBoundaries, double *flux, double *w_dS, double *residual);
 extern void     calculateCFLADR2speeds(proteus_index_t nElements_global, int nQuadraturePoints_element, int nSpace, double *elementDiameter, double *dm, double *df1, double *df2, double *cfl);
-extern int      checkElementBoundaryAndExteriorElementBoundaryArraysSame(int nElementBoundaries_element, proteus_index_t nExteriorElementBoundaries_global, int nQuadraturePoints_elementBoundary, int nValuesPerQuadraturePoint, double tolerance, const proteus_index_t *exteriorElementBoundariesArray, const proteus_index_t *elementBoundaryElementsArray, const int *elementBoundaryLocalElementBoundariesArray, const double *ebq_val, const double *ebqe_val, proteus_index_t *firstBadIndex);
-extern int      checkGlobalElementBoundaryAndExteriorElementBoundaryArraysSame(proteus_index_t nExteriorElementBoundaries_global, int nQuadraturePoints_elementBoundary, int nValuesPerQuadraturePoint, double tolerance, const proteus_index_t *exteriorElementBoundariesArray, const proteus_index_t *elementBoundaryElementsArray, const int *elementBoundaryLocalElementBoundariesArray, const double *ebq_global_val, const double *ebqe_val, proteus_index_t *firstBadIndex);
 extern void     calculateExteriorElementBoundaryStress3D(proteus_index_t nExteriorElementBoundaries_global, int nQuadraturePoints_elementBoundary, int *elementBoundaryMaterialTypes, proteus_index_t *exteriorElementBoundaries, proteus_index_t *elementBoundaryElements, int *elementBoundaryLocalElementBoundaries, double *p, double *mom_flux_vec_u, double *mom_flux_vec_v, double *mom_flux_vec_w, double *dS, double *n, double *F);
 extern void     calculateExteriorElementBoundaryStress2D(proteus_index_t nExteriorElementBoundaries_global, int nQuadraturePoints_elementBoundary, int *elementBoundaryMaterialTypes, proteus_index_t *exteriorElementBoundaries, proteus_index_t *elementBoundaryElements, int *elementBoundaryLocalElementBoundaries, double *p, double *mom_flux_vec_u, double *mom_flux_vec_v, double *dS, double *n, double *F);
 
@@ -114,14 +112,6 @@ extern void parametricMaps_getPermutations(
   double *xiArray,
   int *permutations
 );
-extern void parametricMaps_getPermutationsGlobalExterior(int nElementBoundaryQuadraturePoints_elementBoundary,
-							 int nSpace_global,
-							 proteus_index_t nExteriorElementBoundaries_global,
-							 const proteus_index_t * exteriorElementBoundariesArray,
-							 const proteus_index_t * elementBoundaryElementsArray,
-							 const int * elementBoundaryLocalElementBoundariesArray,
-							 double* xiArray,
-							 int* permutations);
 extern void getPermutationsGlobal(proteus_index_t nElementBoundaries_global,
 				  int nElementBoundaryQuadraturePoints_elementBoundary,
 				  double* xArray,
@@ -655,29 +645,6 @@ extern void updateNumericalDiffusionJacobian_lowmem(proteus_index_t nElements_gl
                                                     double* grad_v,
                                                     double* grad_w_dV,
                                                     double* jacobian_weak_residual);
-extern void calculateScalarScalarProduct(
-  proteus_index_t nElements_global,
-  int nQuadraturePoints_element,
-  double *s1,
-  double *s2,
-  double *sResult
-);
-extern void calculateVectorScalarProduct(
-  proteus_index_t nElements_global,
-  int nQuadraturePoints_element,
-  int nSpace,
-  double *v,
-  double *s,
-  double *vResult
-);
-extern void calculateTensorScalarProduct(
-  proteus_index_t nElements_global,
-  int nQuadraturePoints_element,
-  int nSpace,
-  double *t,
-  double *s,
-  double *tResult
-);
 extern void updateInteriorElementBoundaryFlux(
   proteus_index_t nInteriorElementBoundaries_global,
   int nElementBoundaries_element,
@@ -1128,11 +1095,6 @@ extern void calculateFlowVelocity(
   double *grad_phi,
   double *v
 );
-extern void updateAddJacobian_CSR(
-  int jacIndex,
-  double val,
-  double *jac
-);
 extern void zeroJacobian_CSR(
   proteus_index_t nNonzeros,
   double *jac
@@ -1143,40 +1105,6 @@ extern void setInflowFlux(
   proteus_index_t *exteriorElementBoundaries,
   double *inflowFlux,
   double *flux
-);
-extern void calculateInteriorElementBoundaryVelocities(
-  proteus_index_t nInteriorElementBoundaries_global,
-  int nElementBoundaries_element,
-  int nQuadraturePoints_elementBoundary,
-  int nSpace,
-  proteus_index_t *interiorElementBoundaries,
-  proteus_index_t *elementBoundaryElements,
-  int *elementBoundaryLocalElementBoundaries,
-  double *m,
-  double *a,
-  double *grad_phi,
-  double *f,
-  double *vAverage,
-  double *vJump,
-  double *mAverage,
-  double *mJump
-);
-extern void calculateExteriorElementBoundaryVelocities(
-  proteus_index_t nExteriorElementBoundaries_global,
-  int nElementBoundaries_element,
-  int nQuadraturePoints_elementBoundary,
-  int nSpace,
-  proteus_index_t *exteriorElementBoundaries,
-  proteus_index_t *elementBoundaryElements,
-  int *elementBoundaryLocalElementBoundaries,
-  double *m,
-  double *a,
-  double *grad_phi,
-  double *f,
-  double *vAverage,
-  double *vJump,
-  double *mAverage,
-  double *mJump
 );
 extern void calculateConservationResidualPWL(
   proteus_index_t nElements_global,
@@ -1241,18 +1169,6 @@ extern void calculateConservationFluxPWL(
   double *starR,
   double *starJ,
   double *starU
-);
-extern void setExteriorGlobalElementBoundaryVelocityValues(
-  int updateFluxValues,
-  proteus_index_t nExteriorElementBoundaries_global,
-  int nQuadraturePoints_elementBoundary,
-  int nSpace,
-  proteus_index_t *exteriorElementBoundaries,
-  proteus_index_t *elementBoundaryElements,
-  int *elementBoundaryLocalElementBoundaries,
-  double *n,
-  double *vn_in,
-  double *v_out
 );
 extern void calculateDimensionlessNumbersADR(
   proteus_index_t nElements_global,
@@ -1711,18 +1627,6 @@ void copyExteriorElementBoundaryValuesFromElementBoundaryValues(proteus_index_t 
 								double * ebqe_val);
 
 extern
-void copyExteriorElementBoundaryValuesToElementBoundaryValues(proteus_index_t nExteriorElementBoundaries_global,
-							      proteus_index_t nElements_global,
-							      int nElementBoundaries_element,
-							      int nQuadraturePoints_elementBoundary,
-							      int nValuesPerQuadraturePoint,
-							      const proteus_index_t * exteriorElementBoundaries,
-							      const proteus_index_t* elementBoundaryElements,
-							      const int * elementBoundaryLocalElementBoundaries,
-							      const double * ebqe_val,
-							      double * ebq_val);
-
-extern
 void copyExteriorElementBoundaryValuesToGlobalElementBoundaryValues(proteus_index_t nExteriorElementBoundaries_global,
 								    int nQuadraturePoints_elementBoundary,
 								    int nValuesPerQuadraturePoint,
@@ -1731,7 +1635,6 @@ void copyExteriorElementBoundaryValuesToGlobalElementBoundaryValues(proteus_inde
 								    const int * elementBoundaryLocalElementBoundaries,
 								    const double * ebqe_val,
 								    double * ebq_global_val);
-
 
 
 extern
@@ -1743,8 +1646,6 @@ void copyExteriorElementBoundaryValuesFromGlobalElementBoundaryValues(proteus_in
 								      const int * elementBoundaryLocalElementBoundaries,
 								      const double * ebq_global_val,
 								      double * ebqe_val);
-
-
 
 
 extern
@@ -1785,8 +1686,6 @@ void computeC0P1InterpolantDGP12(proteus_index_t nElements_global,
 				 const proteus_index_t* l2g,
 				 const double * dof,
 				 double* nodalAverage);
-
-
 
 
 extern
@@ -1844,7 +1743,6 @@ void parametricMaps_getInverseValuesGlobalExteriorTrace(int nElementBoundaryQuad
 							double* xiArray);
 
 
-
 extern
 void parametricMaps_getJacobianValuesGlobalExteriorTrace1D(int nQuadraturePoints_element,
 							   int nDOF_element,
@@ -1861,9 +1759,6 @@ void parametricMaps_getJacobianValuesGlobalExteriorTrace1D(int nQuadraturePoints
 							   double* metricTensorArray,
 							   double* metricTensorDeterminantSqrtArray,
 							   double* unitNormalArray);
-
-
-
 
 
 extern
@@ -1927,7 +1822,6 @@ void updateGlobalExteriorElementBoundaryFlux(proteus_index_t nExteriorElementBou
 					     double* flux,
 					     double* w_dS,
 					     double* residual);
-
 
 
 extern
@@ -1998,7 +1892,6 @@ void updateGlobalJacobianFromGlobalExteriorElementBoundaryFluxJacobian_CSR(prote
 									   double* jac);
 
 
-
 extern
 void updateGlobalJacobianFromGlobalExteriorElementBoundaryFluxJacobian_eb_CSR(proteus_index_t* elementNeighbors,
 									      proteus_index_t nExteriorElementBoundaries_global,
@@ -2057,13 +1950,6 @@ void calculateGradShape_X_weightedShapeGlobalExteriorTrace(int nElementBoundaryQ
 							   double* w_dS,
 							   double* grad_v_X_w_dS);
 
-
-extern
-void calculateGlobalExteriorElementBoundaryIntegrationWeights(int nQuadraturePoints_elementBoundary,
-							      proteus_index_t nExteriorElementBoundaries_global,
-							      double* sqrt_det_g,
-							      double* referenceWeights,
-							      double* weights);
 
 extern
 void calculateFiniteElementFunctionValuesGlobalExteriorTrace(int nQuadraturePoints_elementBoundary,
@@ -2126,7 +2012,6 @@ void updateGlobalExteriorElementBoundaryShockCapturingVelocity(proteus_index_t n
 							       double* numDiff,
 							       double* grad_u,
 							       double* velocity);
-
 
 
 extern

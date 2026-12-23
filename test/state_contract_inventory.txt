@@ -4,7 +4,7 @@
 # until it is added here.
 #
 #   state       defines state()/set_state(): archived per rank in solver_state/ and restored after the spin-up
-#               (BackwardEuler's state is m_last, and BackwardEuler_cfl's also dtLast; PsiTCtte, PsiTCtte_new, SSP,
+#               (BackwardEuler's state is m_last, and BackwardEuler_cfl's also dtLast; SSP,
 #               the RKEVs and TADR's CompatibleBackwardEuler inherit it, which does not say that they carry nothing
 #               more. Measured by test/test_hotstart_levelset.py, with the kernels.RANS2P shock capturing and
 #               subgrid error lag machines and NumericalSolution's own owners: the coupled fields, the solver's
@@ -105,9 +105,7 @@ SC kernels.VOF3P ShockCapturing state
 SC kernels.VOS3P ShockCapturing state
 SG SubgridError AdvectionDiffusionReactionHaukeSangalliInterpolantWithTransientSubScales_ASGS unmeasured
 SG SubgridError AdvectionDiffusionReactionHaukeSangalliInterpolant_ASGS unmeasured
-SG SubgridError AdvectionDiffusionReactionTransientSubscales_ASGS unmeasured
 SG SubgridError AdvectionDiffusionReaction_ASGS state
-SG SubgridError AdvectionLag_ASGS unmeasured
 SG SubgridError Advection_ASGS unmeasured
 SG SubgridError DarcyFC_ASGS unmeasured
 SG SubgridError FFDarcyFC_ASGS unmeasured
@@ -115,8 +113,6 @@ SG SubgridError HamiltonJacobiDiffusionReaction_ASGS state
 SG SubgridError HamiltonJacobi_ASGS state
 SG SubgridError HamiltonJacobi_ASGS_opt state
 SG SubgridError NavierStokesASGS_velocity_pressure unmeasured
-SG SubgridError NavierStokesASGS_velocity_pressure_opt unmeasured
-SG SubgridError NavierStokesASGS_velocity_pressure_optV2 unmeasured
 SG SubgridError NavierStokesTransientSubScalesASGS_velocity_pressure unmeasured
 SG SubgridError NavierStokesWithBodyForceASGS_velocity_pressure unmeasured
 SG SubgridError ShallowWater_CFL unmeasured
@@ -164,20 +160,10 @@ STEP kernels.MCorr3P Newton_controller unmeasured
 STEP kernels.RDLS PsiTC unmeasured
 TI TimeIntegration BackwardEuler state
 TI TimeIntegration BackwardEuler_cfl state
-TI TimeIntegration CentralDifference_2ndD unmeasured
 TI TimeIntegration ExplicitRK_base state
 TI TimeIntegration FLCBDF state
-TI TimeIntegration FLCBDF_TwophaseDarcy_fc state
-TI TimeIntegration ForwardEuler unmeasured
-TI TimeIntegration ForwardEuler_A unmeasured
-TI TimeIntegration ForwardEuler_H unmeasured
-TI TimeIntegration IMEX_AD_Euler unmeasured
-TI TimeIntegration IMEX_HJ_Euler unmeasured
 TI TimeIntegration LinearSSPRKPIintegration state
 TI TimeIntegration LinearSSPRKintegration state
-TI TimeIntegration OuterTheta unmeasured
-TI TimeIntegration PsiTCtte state
-TI TimeIntegration PsiTCtte_new state
 TI TimeIntegration SSP state
 TI TimeIntegration SSPRKPIintegration state
 TI TimeIntegration VBDF state

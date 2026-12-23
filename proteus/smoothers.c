@@ -23,51 +23,6 @@ void jacobi_NR_solve(SuperMatrix *A, double* M, double* R, int *node_order, doub
     dX[i] = M[i]*R[i];   
 }
 
-void nl_jacobi_NR_solve(SuperMatrix *A,  double* R, int *node_order, double w, double tol, double* dX)
-{
-/* Purpose:  jacobi method with the additional assumption that A is of Stype NRformat
- */
-
-    int i;
-    int nnz;
-    double *nzval;
-    int *colind;
-    int *rowptr;
-    NRformat *AStore = (NRformat*) A->Store;
-    int N = A->nrow;
-
-    nnz = AStore->nnz;
-    nzval = (double*)AStore->nzval;
-    colind = AStore->colind;
-    rowptr = AStore->rowptr;
-    memset(dX,0,sizeof(double)*N);
-    for (i=0; i<N; i++) 
-    {
-      int cnode = node_order[i];
-      int j;
-      double diag = 1.0;
-      int diag_found = 0;
-      double val = R[cnode];
-      for (j=rowptr[cnode]; j<rowptr[cnode+1]; j++)
-        {
-          /*check for diagonal element*/
-          if (colind[j] == cnode)
-            {
-              diag = nzval[j];
-              if (fabs(nzval[j]) >= tol)
-                diag_found = 1;
-            }
-        }
-      if (diag_found) 
-        dX[cnode] = w*val/diag;
-      else 
-        {
-          printf("D[%d] = %12.5e \n",cnode,diag);
-          ABORT("Diagonal element is 0 within tol in Jacobi or is not in sparse matrix.");
-        }
-    }
-}
-
 void gauss_seidel_NR_prepare(SuperMatrix *A, double w, double tol, double* M)
 {
   /* Purpose:  invert diagonal for gauss_seidel method with the additional assumption that A is of Stype NRformat
