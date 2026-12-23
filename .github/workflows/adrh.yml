@@ -115,7 +115,7 @@ jobs:
     if: >-
       vars.ADRH_GPU_RUNNER != '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'gpu')))
-    name: CUDA ${{ vars.ADRH_GPU_ARCH || 'TURING75' }}
+    name: CUDA (GPU runner)
     runs-on: ${{ vars.ADRH_GPU_RUNNER }}
     timeout-minutes: 60
     defaults:
