@@ -25,6 +25,7 @@ BAREOPEN = BARE + ",left=none,right=none"
 MIXED = "bottom=strong,top=weak,left=none,right=none"
 SWAPPED = "bottom=weak,top=strong,left=none,right=none"
 STRONG = "bottom=strong,top=strong,left=none,right=none"
+ROUNDOFF = 1e-12      # absolute: round-off on a solution of order 1 across ranks and linear-solver versions
 TILT = dict(ANGLE=20)
 TILT_MIXED = "left=strong,bottom=weak,right=weak,top=strong"
 TILT_BARE = "left=bare,bottom=bare,right=bare,top=bare"
@@ -89,8 +90,12 @@ def test_wall_swap_converges_too(run):
 def test_ranks_equal_serial(run, part, ranks):
     s = run(1, NN=21, KINDS=MIXED, PART_TYPE=part)
     r = run(ranks, NN=21, KINDS=MIXED, PART_TYPE=part)
-    assert abs(s["rms"] - r["rms"]) <= 1e-10 * s["rms"]
-    assert abs(s["linf"] - r["linf"]) <= 1e-10 * s["linf"]
+    # rms and linf are norms of the discretization error (6.5e-5 at NN=21) of a solution of order 1, so what ranks may change is the
+    # round-off on the solution (3e-14 with superlu_dist 9.4.0; exact with 9.2.1), not a fraction of the error. The bound is that
+    # round-off (ROUNDOFF, 1e-12: 30x the measured 3e-14) plus the old relative term. A partition bug (a missing or doubled interface
+    # term) moves the error norms at the size of the error itself, 6e-5 here: 8 orders above the bound.
+    for norm in ("rms", "linf"):
+        assert abs(s[norm] - r[norm]) <= ROUNDOFF + 1e-10 * s[norm]
     assert r["heldErr"] == 0.0
 
 
