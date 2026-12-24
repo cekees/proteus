@@ -109,17 +109,8 @@ def test_the_obstacle_flow_deck_runs_from_a_spec_with_its_hole(tmp_path, ranks):
     spec.mkdir()
     shutil.copy(os.path.join(geo.SW, "obstacle_flow.py"), str(deck))
     shutil.copytree(os.path.join(geo.SW, "for_testMeshes"), str(deck / "for_testMeshes"))      # the deck's stored mesh
-    # The stored mesh is triangle's of the deck's own PSLG (obstacle.poly, the polygon the spec states), made on another
-    # platform: five nodes differ from this one's in the last digit. The deck reads this platform's, so that the two
-    # runs mesh with the same triangle.
-    triangle = shutil.which("triangle", path=geo._env()["PATH"])
-    assert triangle, "triangle is not installed"
-    stored = deck / "for_testMeshes"
-    subprocess.run([triangle, "-VApq30Dena8.000000", "-e", "-n", "obstacle.poly"], cwd=str(stored), check=True,
-                   capture_output=True, timeout=TIMEOUT)
-    for suffix in ("node", "ele", "edge"):
-        os.replace(str(stored / ("obstacle.1." + suffix)), str(stored / ("obstacle." + suffix)))
-    _run(_parun() + ["--SWEs", "obstacle_flow.py", "-l1", "-C", "final_time=0.5 dt_output=0.1 he=4.0"], deck, ranks)
+    # The spec runs first: it states the deck's polygon and hole (the circle's vertices are cos and sin of this platform's
+    # libm) and writes the PSLG it meshes as <name>.poly.
     geo._probe(["block", "shape:circle_hole", tmp_path / "block.json"], tmp_path, 1)
     block = {k: v for k, v in json.loads((tmp_path / "block.json").read_text())["block"].items()
              if k not in ("name", "units")}
@@ -127,6 +118,20 @@ def test_the_obstacle_flow_deck_runs_from_a_spec_with_its_hole(tmp_path, ranks):
     # the deck's still water is 0.75 deep; its inflow (h 1, q 1.5) is box_inflow's
     _write_initial_depth(path, 0.75)
     _run([sys.executable, "-m", "proteus.cli", "run", path, "--outdir", str(spec)], spec, ranks)
+    # The deck reads a stored mesh (its genMesh is off): triangle's of that PSLG, made here. The mesh stored with the deck was
+    # triangle's of the same polygon on another platform, and a circle vertex that differs in the last digit (libm) or a node
+    # that differs from this platform's triangle is a different triangulation: the runs would then differ in the mesh, not
+    # in what the dispatch does. That the dispatched PSLG is the deck's is test_dispatch_geometry.py's mesh comparison.
+    (poly,) = [f for f in os.listdir(str(spec)) if f.endswith(".poly") and not f.endswith(".1.poly")]
+    triangle = shutil.which("triangle", path=geo._env()["PATH"])
+    assert triangle, "triangle is not installed"
+    stored = deck / "for_testMeshes"
+    shutil.copy(str(spec / poly), str(stored / "obstacle.poly"))
+    subprocess.run([triangle, "-VApq30Dena8.000000", "-e", "-n", "obstacle.poly"], cwd=str(stored), check=True,
+                   capture_output=True, timeout=TIMEOUT)
+    for suffix in ("node", "ele", "edge"):
+        os.replace(str(stored / ("obstacle.1." + suffix)), str(stored / ("obstacle." + suffix)))
+    _run(_parun() + ["--SWEs", "obstacle_flow.py", "-l1", "-C", "final_time=0.5 dt_output=0.1 he=4.0"], deck, ranks)
     _compare(deck, spec, "obstacle_flow", "h_u_t4")
 
 
