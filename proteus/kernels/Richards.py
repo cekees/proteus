@@ -345,6 +345,11 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  FCT=True,
                  num_fct_iter=1,
                  FCT_SATURATED_LOW_ORDER=True,
+                 # Local bounds of the FCT limiter at a node whose neighbour lies in ANOTHER
+                 # soil: the neighbour's pressure head on this node's own retention curve
+                 # (True), or the neighbour's moisture content as it is (False, 1.9.x).
+                 # No effect where all soils are the same.
+                 FCT_PRESSURE_BOUNDS=True,
                  FCT_TYPE='semi-implicit',
                  FCT_PRELIMITER_POWER=3.0,
                  FCT_PRELIMITER_VARIABLE='pressure',
@@ -508,6 +513,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         # theta_S, so a limited mass below it cannot be inverted back to the
         # positive head and the theta -> psi recovery collapses to psi ~ 0-.
         self.FCT_SATURATED_LOW_ORDER = FCT_SATURATED_LOW_ORDER
+        self.FCT_PRESSURE_BOUNDS = bool(FCT_PRESSURE_BOUNDS)
         # FCT_TYPE (with FCT=True and an edge-based STABILIZATION_TYPE):
         #  'semi-implicit' -- Barua, Kees & Kuzmin (WRR): low-order solve, then an explicit
         #                     correction of theta and a theta -> psi inversion (FCTStep).
@@ -1784,6 +1790,14 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         else:
             satLow = np.zeros((len(rowptr) - 1,), 'd')
         argsDict["satLow"] = satLow
+        # the low-order pressure head (still in u[0].dof here) and what evaluates a soil's own
+        # retention curve at it, for the bounds across a soil interface
+        argsDict["FCT_PRESSURE_BOUNDS"] = int(self.coefficients.FCT_PRESSURE_BOUNDS)
+        argsDict["psiLow"] = self.u[0].dof[:len(rowptr) - 1].copy()
+        argsDict["rho"] = self.coefficients.rho
+        argsDict["beta"] = self.coefficients.beta
+        argsDict["alpha"] = self.coefficients.vgm_alpha_types
+        argsDict["n"] = self.coefficients.vgm_n_types
         # each node's own soil, to cap the limiter bounds at its rho*[theta_r, theta_s]
         argsDict["thetaR"] = self.coefficients.thetaR_types
         argsDict["thetaSR"] = self.coefficients.thetaSR_types

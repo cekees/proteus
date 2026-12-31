@@ -208,6 +208,17 @@ public:
     }
   }
 
+  // The mass m = rho*exp(beta*psi)*theta(psi) on one soil's retention curve, without the conductivity terms:
+  // an empty sparsity pattern skips every loop over KWs and gravity in evaluateCoefficients.
+  inline double massAtPressureHead(const double rho0, const double rho_transport, const double beta, const double alpha, const double n_vg, const double thetaR, const double thetaSR, const double psi)
+  {
+    const proteus_csr_index_t noRows[nSpace + 1] = {0};
+    double m = 0.0, dm = 0.0, kr = 0.0, dkr = 0.0, thetaW = 0.0, f[nSpace], df[nSpace];
+    evaluateCoefficients(noRows, nullptr, rho0, rho_transport, beta, nullptr, alpha, n_vg, thetaR, thetaSR, nullptr, psi,
+                         m, dm, f, df, nullptr, nullptr, nullptr, kr, dkr, thetaW);
+    return m;
+  }
+
   inline void evaluateInverseCoefficients(const proteus_csr_index_t rowptr[nSpace], const proteus_csr_index_t colind[nnz], const double rho, const double beta, const double gravity[nSpace], const double alpha, const double n_vg, const double thetaR, const double thetaSR, const double KWs[nnz], double &u, const double &m, const double &dm, const double f[nSpace], const double df[nSpace], const double a[nnz], const double da[nnz])
   {
     (void)rowptr; (void)colind; (void)beta; (void)gravity; (void)KWs;
@@ -1146,6 +1157,16 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
   proteus::pyarray<double> &thetaR                    = args.array<double>("thetaR");
   proteus::pyarray<double> &thetaSR                   = args.array<double>("thetaSR");
   proteus::pyarray<int>    &freeDOFMaterialTypes      = args.array<int>("freeDOFMaterialTypes");
+  // A neighbour in ANOTHER soil enters the bounds through its pressure head psi_j on node i's own retention
+  // curve, m_i(psi_j).  Pressure head is continuous across a soil interface and moisture content is not, so
+  // theta_j of the other soil says nothing about what is admissible at i: the limiter could take psi_i metres
+  // outside the range of its neighbours.  Within one soil m_i(psi_j) is mLow_j and that branch is untouched.
+  const bool           soilBounds                = args.scalar<int>("FCT_PRESSURE_BOUNDS") != 0;
+  const double         rho                       = args.scalar<double>("rho");
+  const double         beta                      = args.scalar<double>("beta");
+  proteus::pyarray<double> &alpha                     = args.array<double>("alpha");
+  proteus::pyarray<double> &n                         = args.array<double>("n");
+  proteus::pyarray<double> &psiLow                    = args.array<double>("psiLow"); // pressure head of the low-order predictor
   proteus::pyarray<double> &fluxCorrection            = args.array<double>("fluxCorrection");
   //owned by Python so they survive between the two passes below
   proteus::pyarray<double> &Rpos                      = args.array<double>("Rpos");
@@ -1214,7 +1235,11 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
       ////////////////////////
       if (GLOBAL_FCT == 0) {
         if (MONOLITHIC == 0) {
-          const double mLow_j = rhoBounds ? mLow.at(j) * (rho_dof_member[i] / rho_dof_member[j]) : mLow.at(j);
+          double mLow_j = rhoBounds ? mLow.at(j) * (rho_dof_member[i] / rho_dof_member[j]) : mLow.at(j);
+          const int mat_i = freeDOFMaterialTypes.at(i);
+          if (soilBounds && freeDOFMaterialTypes.at(j) != mat_i)
+            mLow_j = massAtPressureHead(rho, rhoBounds ? rho_dof_member[i] : rho, beta, alpha.at(mat_i), n.at(mat_i),
+                                        thetaR.at(mat_i), thetaSR.at(mat_i), psiLow.at(j));
           mini = fmin(mini, mLow_j);
           maxi = fmax(maxi, mLow_j);
         } else {
